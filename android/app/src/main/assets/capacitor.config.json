@@ -1,0 +1,14 @@
+{
+	"appId": "com.nitroarcade.racing",
+	"appName": "Nitro Arcade 3D",
+	"webDir": "dist",
+	"backgroundColor": "#020617",
+	"server": {
+		"androidScheme": "https"
+	},
+	"android": {
+		"allowMixedContent": false,
+		"backgroundColor": "#020617",
+		"webContentsDebuggingEnabled": false
+	}
+}

@@ -1,0 +1,650 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Senna F1 Grand Prix 3D</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #030712; font-family: system-ui, -apple-system, sans-serif; color: #fff; }
+    #canvas-container { position: absolute; inset: 0; width: 100%; height: 100%; }
+    canvas { display: block; width: 100%; height: 100%; }
+    .overlay { position: absolute; inset: 0; pointer-events: none; z-index: 10; display: flex; flex-direction: column; justify-content: space-between; padding: 16px; }
+    .interactive { pointer-events: auto; }
+    .hud-card { background: rgba(10, 15, 30, 0.92); border: 1px solid rgba(250, 204, 21, 0.45); border-radius: 16px; padding: 12px 18px; }
+    .hud-title { font-size: 11px; text-transform: uppercase; color: #facc15; font-weight: bold; }
+    .hud-value { font-size: 32px; font-weight: 900; font-style: italic; color: #fff; }
+    .menu-screen { position: absolute; inset: 0; z-index: 30; background: rgba(3, 7, 18, 0.92); display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 20px; text-align: center; overflow-y: auto; }
+    .btn { background: linear-gradient(135deg, #facc15, #16a34a); color: #030712; border: none; padding: 14px 28px; border-radius: 14px; font-size: 18px; font-weight: 900; font-style: italic; text-transform: uppercase; cursor: pointer; margin: 6px 0; min-width: 260px; }
+    .btn-secondary { background: rgba(30, 41, 59, 0.95); color: #e2e8f0; border: 1px solid #475569; font-size: 13px; padding: 10px 18px; cursor: pointer; border-radius: 12px; font-weight: bold; }
+    .grid-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; width: 100%; max-width: 960px; margin: 18px 0; }
+    .select-card { background: rgba(15, 23, 42, 0.95); border: 2px solid #334155; border-radius: 18px; padding: 14px; cursor: pointer; text-align: left; }
+    .select-card.active { border-color: #facc15; box-shadow: 0 0 24px rgba(250, 204, 21, 0.35); }
+    .nitro-bar-bg { width: 100%; height: 10px; background: #0f172a; border-radius: 5px; border: 1px solid #334155; overflow: hidden; margin-top: 4px; }
+    .nitro-bar-fill { height: 100%; width: 100%; background: linear-gradient(90deg, #16a34a, #facc15); }
+    #virtual-controls { position: absolute; bottom: 20px; left: 20px; right: 20px; display: none; justify-content: space-between; pointer-events: none; z-index: 25; }
+    .v-btn { width: 64px; height: 64px; border-radius: 16px; background: rgba(15, 23, 42, 0.85); border: 2px solid #475569; color: #fff; font-size: 22px; font-weight: bold; display: flex; align-items: center; justify-content: center; pointer-events: auto; }
+    @media (min-width: 768px) { #virtual-controls { display: none !important; } }
+  </style>
+</head>
+<body>
+  <div id="canvas-container"></div>
+
+  <div id="hud" class="overlay" style="display: none;">
+    <div style="display: flex; justify-content: space-between; width: 100%;">
+      <div style="display: flex; gap: 12px;">
+        <div class="hud-card">
+          <div class="hud-title">Posição</div>
+          <div class="hud-value"><span id="hud-pos">P1</span> <span style="font-size: 14px; color: #94a3b8;">/ 8</span></div>
+        </div>
+        <div class="hud-card">
+          <div class="hud-title">Volta</div>
+          <div class="hud-value"><span id="hud-lap">1</span> <span style="font-size: 14px; color: #94a3b8;">/ 3</span></div>
+        </div>
+      </div>
+      <div class="hud-card" style="text-align: center;">
+        <div class="hud-title" id="hud-track-name">Interlagos</div>
+        <div id="hud-time" style="font-size: 20px; font-weight: bold; color: #facc15; font-family: monospace;">00:00.00</div>
+      </div>
+      <div class="interactive" style="display: flex; gap: 8px;">
+        <button id="btn-cam" class="btn-secondary">CÂMERA (C)</button>
+        <button id="btn-reset" class="btn-secondary">RESET (R)</button>
+        <button id="btn-back-menu" class="btn-secondary">MENU</button>
+      </div>
+    </div>
+
+    <div style="display: flex; justify-content: space-between; align-items: flex-end; width: 100%;">
+      <div class="hud-card" style="padding: 6px;">
+        <canvas id="minimap" width="120" height="120" style="width: 110px; height: 110px; border-radius: 10px; background: rgba(3,7,18,0.8);"></canvas>
+      </div>
+      <div class="hud-card" style="min-width: 185px; text-align: right;">
+        <div class="hud-title">AYRTON SENNA • F1</div>
+        <div class="hud-value"><span id="hud-speed">0</span> <span style="font-size: 14px; color: #facc15;">KM/H</span></div>
+        <div class="nitro-bar-bg"><div id="hud-nitro-bar" class="nitro-bar-fill"></div></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="virtual-controls">
+    <div style="display: flex; gap: 10px;">
+      <div class="v-btn" id="v-left">◀</div>
+      <div class="v-btn" id="v-right">▶</div>
+    </div>
+    <div style="display: flex; flex-direction: column; gap: 8px;">
+      <div class="v-btn" id="v-nitro" style="background: #ea580c; border-color: #f97316;">DRS</div>
+      <div class="v-btn" id="v-drift" style="background: #7c3aed; border-color: #a855f7; font-size: 12px;">DRIFT</div>
+    </div>
+    <div style="display: flex; gap: 10px;">
+      <div class="v-btn" id="v-brake" style="background: #991b1b; border-color: #dc2626;">▼</div>
+      <div class="v-btn" id="v-gas" style="background: #15803d; border-color: #22c55e;">▲</div>
+    </div>
+  </div>
+
+  <div id="menu-main" class="menu-screen">
+    <h1 style="font-size: 46px; font-weight: 900; font-style: italic; background: linear-gradient(135deg, #facc15, #22c55e); -webkit-background-clip: text; -webkit-text-fill-color: transparent; margin-bottom: 8px;">
+      SENNA F1 GRAND PRIX
+    </h1>
+    <p style="color: #94a3b8; margin-bottom: 24px; font-weight: bold;">Ayrton Senna • Interlagos &amp; Mônaco • Carros F1 3D • T-Cam Onboard</p>
+    <button id="btn-quick" class="btn">Correr Agora</button>
+    <button id="btn-chars" class="btn">Garagem Senna F1</button>
+    <button id="btn-tracks" class="btn">Circuitos (Interlagos / Mônaco)</button>
+  </div>
+
+  <div id="menu-chars" class="menu-screen" style="display: none;">
+    <h2 style="font-size: 32px; font-weight: 900; font-style: italic; color: #facc15;">GARAGEM AYRTON SENNA</h2>
+    <div id="char-grid" class="grid-cards"></div>
+    <button id="btn-chars-confirm" class="btn">Escolher Circuito</button>
+    <button id="btn-chars-back" class="btn-secondary">Voltar</button>
+  </div>
+
+  <div id="menu-tracks" class="menu-screen" style="display: none;">
+    <h2 style="font-size: 32px; font-weight: 900; font-style: italic; color: #facc15;">CIRCUITOS FÓRMULA 1</h2>
+    <div id="track-grid" class="grid-cards"></div>
+    <button id="btn-tracks-confirm" class="btn">Largar no GP</button>
+    <button id="btn-tracks-back" class="btn-secondary">Voltar</button>
+  </div>
+
+  <div id="menu-podium" class="menu-screen" style="display: none;">
+    <h1 id="podium-title" style="font-size: 40px; font-weight: 900; font-style: italic; color: #facc15; margin-bottom: 8px;">BANDEIRADA FINAL</h1>
+    <div class="hud-card" style="margin: 20px 0; min-width: 300px; text-align: left;">
+      <p style="margin: 6px 0;">Posição Final: <strong id="pod-pos" style="color: #facc15;">P1</strong></p>
+      <p style="margin: 6px 0;">Tempo Total: <strong id="pod-time" style="color: #22c55e;">--:--</strong></p>
+    </div>
+    <button id="btn-restart" class="btn">Correr Novamente</button>
+    <button id="btn-menu" class="btn-secondary">Menu Principal</button>
+  </div>
+
+  <script>
+    const CHARS = [
+      { id: 'senna_mp4', name: 'Senna MP4/4 #12', color: 0xdc2626, sec: 0xf8fafc, hex: '#dc2626', topSpeed: 84, quote: 'Clássico Vermelho e Branco' },
+      { id: 'senna_lotus', name: 'Senna Lotus 97T', color: 0x0f172a, sec: 0xeab308, hex: '#eab308', topSpeed: 82, quote: 'Preto & Ouro Lendário' },
+      { id: 'senna_brasil', name: 'Senna Brasil GP', color: 0x16a34a, sec: 0xfacc15, hex: '#16a34a', topSpeed: 86, quote: 'Edição Verde & Amarelo' },
+      { id: 'senna_williams', name: 'Senna FW16 #2', color: 0x1d4ed8, sec: 0xf8fafc, hex: '#1d4ed8', topSpeed: 87, quote: 'Azul de Alta Velocidade' },
+      { id: 'senna_toleman', name: 'Senna Mônaco 84', color: 0xf8fafc, sec: 0x2563eb, hex: '#38bdf8', topSpeed: 80, quote: 'Estreia Histórica na Chuva' }
+    ];
+
+    const TRACKS = [
+      { id: 'interlagos', name: 'Interlagos (Brasil)', diff: 'Fácil', sky: 0x38bdf8, fog: 0xbae6fd, ground: 0x15803d, curb: '#16a34a', width: 22,
+        points: [[0,2,0],[140,0,10],[185,-3,55],[240,-4,30],[310,-2,120],[275,1,255],[160,4,240],[85,5,320],[-45,2,355],[-150,-2,260],[-165,0,125],[-105,3,25]] },
+      { id: 'monaco', name: 'Mônaco (Monte Carlo)', diff: 'Difícil', sky: 0x0ea5e9, fog: 0xe0f2fe, ground: 0x334155, curb: '#dc2626', width: 16,
+        points: [[0,0,0],[120,2,10],[185,10,75],[255,12,130],[270,6,215],[205,2,240],[245,0,325],[135,0,385],[10,0,355],[-105,0,305],[-155,0,195],[-105,0,65]] },
+      { id: 'donington', name: 'Donington (Chuva)', diff: 'Médio', sky: 0x334155, fog: 0x64748b, ground: 0x14532d, curb: '#ef4444', width: 19,
+        points: [[0,4,0],[135,4,15],[240,-2,95],[285,-4,215],[210,2,315],[85,6,360],[-45,3,330],[-160,0,380],[-220,2,250],[-175,4,115],[-90,4,25]] },
+      { id: 'suzuka', name: 'Suzuka GP (Japão)', diff: 'Médio', sky: 0xfb923c, fog: 0xfed7aa, ground: 0x166534, curb: '#dc2626', width: 19,
+        points: [[0,2,0],[140,1,20],[210,4,90],[170,6,165],[235,8,235],[210,4,340],[90,2,380],[10,6,290],[-125,4,370],[-230,1,270],[-200,0,125],[-115,2,45]] },
+      { id: 'monza', name: 'Monza (Itália)', diff: 'Fácil', sky: 0x60a5fa, fog: 0xdbeafe, ground: 0x15803d, curb: '#16a34a', width: 21,
+        points: [[0,0,0],[210,0,0],[265,0,35],[310,2,125],[275,2,260],[140,4,340],[-25,2,340],[-175,0,325],[-260,0,225],[-220,0,75],[-115,0,10]] }
+    ];
+
+    let selectedCharId = 'senna_mp4';
+    let selectedTrackId = 'interlagos';
+    let cameraMode = 0; // 0: Chase, 1: T-Cam Onboard, 2: Helicopter
+
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    let audioCtx = null, engineOsc1 = null, engineOsc2 = null, engineGain = null;
+    function initAudio() {
+      if (audioCtx) return;
+      try {
+        audioCtx = new AudioContextClass();
+        engineGain = audioCtx.createGain();
+        engineGain.gain.setValueAtTime(0, audioCtx.currentTime);
+        engineGain.connect(audioCtx.destination);
+        engineOsc1 = audioCtx.createOscillator();
+        engineOsc1.type = 'sawtooth';
+        engineOsc1.frequency.setValueAtTime(110, audioCtx.currentTime);
+        engineOsc2 = audioCtx.createOscillator();
+        engineOsc2.type = 'triangle';
+        engineOsc2.frequency.setValueAtTime(220, audioCtx.currentTime);
+        engineOsc1.connect(engineGain);
+        engineOsc2.connect(engineGain);
+        engineOsc1.start();
+        engineOsc2.start();
+      } catch(e) {}
+    }
+
+    const container = document.getElementById('canvas-container');
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.1, 2000);
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    container.appendChild(renderer.domElement);
+
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x334155, 0.75));
+    const dirLight = new THREE.DirectionalLight(0xfffbeb, 1.0);
+    dirLight.position.set(120, 220, 80);
+    dirLight.castShadow = true;
+    scene.add(dirLight);
+
+    const groundMat = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.9 });
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(2400, 2400), groundMat);
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.y = -6.0;
+    ground.receiveShadow = true;
+    scene.add(ground);
+
+    let trackGroup = new THREE.Group();
+    scene.add(trackGroup);
+    let curve = null, trackLength = 1, activeTrack = TRACKS[0];
+    const cars = [];
+
+    function createF1CarMesh(colorHex, secHex, isSenna) {
+      const g = new THREE.Group();
+      const bodyMat = new THREE.MeshStandardMaterial({ color: colorHex, metalness: 0.55, roughness: 0.25 });
+      const secMat = new THREE.MeshStandardMaterial({ color: secHex, metalness: 0.45, roughness: 0.3 });
+      const carbonMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.7 });
+      const tireMat = new THREE.MeshStandardMaterial({ color: 0x141418, roughness: 0.9 });
+
+      const tub = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.44, 2.4), bodyMat);
+      tub.position.set(0, 0.4, 0.1); tub.castShadow = true; g.add(tub);
+
+      const nose = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.24, 1.4), bodyMat);
+      nose.position.set(0, 0.33, 1.85); nose.rotation.x = 0.09; g.add(nose);
+
+      const fWing = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.08, 0.5), secMat);
+      fWing.position.set(0, 0.18, 2.45); g.add(fWing);
+
+      const podL = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.34, 1.7), bodyMat);
+      const podR = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.34, 1.7), bodyMat);
+      podL.position.set(-0.56, 0.36, -0.35); podR.position.set(0.56, 0.36, -0.35);
+      g.add(podL, podR);
+
+      const airbox = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.35, 0.6), secMat);
+      airbox.position.set(0, 0.85, -0.4); g.add(airbox);
+
+      const rWing = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.08, 0.4), secMat);
+      rWing.position.set(0, 0.95, -1.98); g.add(rWing);
+
+      // Driver Helmet (Senna iconic yellow!)
+      const helmet = new THREE.Mesh(
+        new THREE.SphereGeometry(0.22, 16, 16),
+        new THREE.MeshStandardMaterial({ color: isSenna ? 0xfacc15 : 0xffffff, roughness: 0.2 })
+      );
+      helmet.position.set(0, 0.69, 0.12);
+      g.add(helmet);
+
+      const wheelGeo = new THREE.CylinderGeometry(0.38, 0.38, 0.4, 14);
+      wheelGeo.rotateZ(Math.PI / 2);
+      [[-0.98,0.38,1.55],[0.98,0.38,1.55],[-0.98,0.38,-1.35],[0.98,0.38,-1.35]].forEach(pos => {
+        const w = new THREE.Mesh(wheelGeo, tireMat); w.position.set(...pos); w.castShadow = true; g.add(w);
+      });
+      return g;
+    }
+
+    function loadTrack(trackId, charId) {
+      activeTrack = TRACKS.find(t => t.id === trackId) || TRACKS[0];
+      const playerChar = CHARS.find(c => c.id === charId) || CHARS[0];
+
+      scene.background = new THREE.Color(activeTrack.sky);
+      scene.fog = new THREE.FogExp2(activeTrack.fog, 0.0024);
+      groundMat.color.setHex(activeTrack.ground);
+
+      while (trackGroup.children.length > 0) trackGroup.remove(trackGroup.children[0]);
+      cars.forEach(c => scene.remove(c.mesh));
+      cars.length = 0;
+
+      const pts = activeTrack.points.map(p => new THREE.Vector3(p[0], p[1], p[2]));
+      curve = new THREE.CatmullRomCurve3(pts, true, 'centripetal');
+      trackLength = curve.getLength();
+
+      function makeAsphaltTex() {
+        const cv = document.createElement('canvas');
+        cv.width = 512; cv.height = 512;
+        const ctx = cv.getContext('2d');
+        ctx.fillStyle = '#0f1014';
+        ctx.fillRect(0, 0, 512, 512);
+        for (let i = 0; i < 14000; i++) {
+          const g = Math.floor(8 + Math.random() * 22);
+          ctx.fillStyle = `rgb(${g},${g},${g+2})`;
+          ctx.fillRect(Math.random() * 512, Math.random() * 512, 2, 2);
+        }
+        ctx.fillStyle = '#facc15';
+        for (let y = 0; y < 512; y += 128) ctx.fillRect(247, y + 16, 18, 76);
+        ctx.fillStyle = '#f1f5f9';
+        ctx.fillRect(14, 0, 8, 512);
+        ctx.fillRect(490, 0, 8, 512);
+        const tex = new THREE.CanvasTexture(cv);
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.RepeatWrapping;
+        tex.anisotropy = 8;
+        return tex;
+      }
+
+      const samples = 300;
+      const samplePts = [], sampleTans = [], sampleNorms = [], sampleRights = [];
+      const worldUp = new THREE.Vector3(0, 1, 0);
+      for (let i = 0; i < samples; i++) {
+        const t = i / samples;
+        samplePts.push(curve.getPointAt(t));
+        sampleTans.push(curve.getTangentAt(t).normalize());
+      }
+      let curvs = [];
+      for (let i = 0; i < samples; i++) {
+        const pT = sampleTans[(i - 4 + samples) % samples];
+        const nT = sampleTans[(i + 4) % samples];
+        const c = nT.clone().sub(pT); c.y = 0;
+        curvs.push(c);
+      }
+      for (let pass = 0; pass < 2; pass++) {
+        const sm = [];
+        for (let i = 0; i < samples; i++) {
+          sm.push(new THREE.Vector3()
+            .addScaledVector(curvs[(i - 1 + samples) % samples], 0.25)
+            .addScaledVector(curvs[i], 0.5)
+            .addScaledVector(curvs[(i + 1) % samples], 0.25));
+        }
+        curvs = sm;
+      }
+      for (let i = 0; i < samples; i++) {
+        const tan = sampleTans[i];
+        const tilt = curvs[i].clone().multiplyScalar(0.55);
+        if (tilt.length() > 0.3) tilt.setLength(0.3);
+        const up = worldUp.clone().add(tilt).normalize();
+        const right = new THREE.Vector3().crossVectors(tan, up).normalize();
+        const norm = new THREE.Vector3().crossVectors(right, tan).normalize();
+        sampleRights.push(right);
+        sampleNorms.push(norm);
+      }
+      window._trackSamples = { samples, samplePts, sampleTans, sampleNorms, sampleRights };
+
+      const roadGeo = new THREE.BufferGeometry();
+      const verts = [], norms = [], uvs = [], indices = [];
+      for (let i = 0; i <= samples; i++) {
+        const idx = i % samples;
+        const pt = samplePts[idx];
+        const right = sampleRights[idx];
+        const norm = sampleNorms[idx];
+        const pL = pt.clone().addScaledVector(right, -activeTrack.width * 0.5);
+        const pR = pt.clone().addScaledVector(right, activeTrack.width * 0.5);
+        verts.push(pL.x, pL.y, pL.z, pR.x, pR.y, pR.z);
+        norms.push(norm.x, norm.y, norm.z, norm.x, norm.y, norm.z);
+        const v = (i / samples) * (trackLength / 18);
+        uvs.push(0, v, 1, v);
+        if (i < samples) {
+          const a = i*2, b = i*2+1, c = (i+1)*2, d = (i+1)*2+1;
+          indices.push(a, b, c, b, d, c);
+        }
+      }
+      roadGeo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+      roadGeo.setAttribute('normal', new THREE.Float32BufferAttribute(norms, 3));
+      roadGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      roadGeo.setIndex(indices);
+      roadGeo.computeBoundingSphere();
+      const roadMesh = new THREE.Mesh(roadGeo, new THREE.MeshStandardMaterial({ map: makeAsphaltTex(), color: 0xffffff, roughness: 0.85, side: THREE.DoubleSide }));
+      roadMesh.receiveShadow = true;
+      trackGroup.add(roadMesh);
+
+      const rivalColors = [0xef4444, 0x1e40af, 0xca8a04, 0xb91c1c, 0x0284c7, 0x0f766e, 0x991b1b];
+      for (let i = 0; i < 8; i++) {
+        const isPlayer = i === 0;
+        const cDef = isPlayer ? playerChar : CHARS[i % CHARS.length];
+        const mesh = createF1CarMesh(isPlayer ? cDef.color : rivalColors[(i - 1) % rivalColors.length], cDef.sec, isPlayer);
+        const startT = (trackLength - (14 + i * 7)) / trackLength;
+        const f = sampleFrame(startT);
+        mesh.position.copy(f.point).addScaledVector(f.normal, 0.14);
+        const zAxis = f.tangent.clone().normalize();
+        const xAxis = new THREE.Vector3().crossVectors(f.normal, zAxis).normalize();
+        const yAxis = new THREE.Vector3().crossVectors(zAxis, xAxis).normalize();
+        mesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(xAxis, yAxis, zAxis));
+        scene.add(mesh);
+        cars.push({ mesh, isPlayer, speed: 0, latVel: 0, yaw: Math.atan2(zAxis.x, zAxis.z), maxSpeed: cDef.topSpeed, boost: 100, lap: 0, splineT: startT, lastT: startT, rank: i + 1 });
+      }
+      document.getElementById('hud-track-name').innerText = activeTrack.name;
+    }
+
+    function sampleFrame(t) {
+      const ts = window._trackSamples;
+      if (!ts) return { point: new THREE.Vector3(), tangent: new THREE.Vector3(0,0,1), normal: new THREE.Vector3(0,1,0), right: new THREE.Vector3(1,0,0) };
+      const wt = ((t % 1) + 1) % 1;
+      const ex = wt * ts.samples;
+      const i0 = Math.floor(ex) % ts.samples;
+      const i1 = (i0 + 1) % ts.samples;
+      const a = ex - Math.floor(ex);
+      const point = new THREE.Vector3().lerpVectors(ts.samplePts[i0], ts.samplePts[i1], a);
+      const tangent = new THREE.Vector3().lerpVectors(ts.sampleTans[i0], ts.sampleTans[i1], a).normalize();
+      const normal = new THREE.Vector3().lerpVectors(ts.sampleNorms[i0], ts.sampleNorms[i1], a).normalize();
+      const right = new THREE.Vector3().crossVectors(tangent, normal).normalize();
+      normal.crossVectors(right, tangent).normalize();
+      return { point, tangent, normal, right };
+    }
+
+    function findClosestT(pos, prevT) {
+      const ts = window._trackSamples;
+      if (!ts) return prevT;
+      const n = ts.samples;
+      const prevIdx = Math.round((((prevT % 1) + 1) % 1) * n) % n;
+      let bestIdx = prevIdx, bestD = Infinity;
+      for (let k = -20; k <= 25; k++) {
+        const idx = (prevIdx + k + n) % n;
+        const d = ts.samplePts[idx].distanceToSquared(pos);
+        if (d < bestD) { bestD = d; bestIdx = idx; }
+      }
+      if (bestD > 900) {
+        for (let idx = 0; idx < n; idx++) {
+          const d = ts.samplePts[idx].distanceToSquared(pos);
+          if (d < bestD) { bestD = d; bestIdx = idx; }
+        }
+      }
+      let bestT = bestIdx / n, minSegD = Infinity;
+      const ab = new THREE.Vector3(), ap = new THREE.Vector3(), proj = new THREE.Vector3();
+      for (const off of [-1, 0]) {
+        const iA = (bestIdx + off + n) % n, iB = (iA + 1) % n;
+        const A = ts.samplePts[iA], B = ts.samplePts[iB];
+        ab.subVectors(B, A);
+        const lSq = ab.lengthSq();
+        let u = 0;
+        if (lSq > 0.0001) { ap.subVectors(pos, A); u = THREE.MathUtils.clamp(ap.dot(ab) / lSq, 0, 1); }
+        proj.copy(A).addScaledVector(ab, u);
+        const dSq = proj.distanceToSquared(pos);
+        if (dSq < minSegD) { minSegD = dSq; bestT = (((iA + u) / n) % 1 + 1) % 1; }
+      }
+      return bestT;
+    }
+
+    function renderCards() {
+      document.getElementById('char-grid').innerHTML = CHARS.map(c => `
+        <div class="select-card ${c.id === selectedCharId ? 'active' : ''}" onclick="selectChar('${c.id}')">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <strong style="font-size:17px;">${c.name}</strong>
+            <span style="width:16px; height:16px; border-radius:50%; background:${c.hex}; display:inline-block;"></span>
+          </div>
+          <p style="font-size:12px; color:#94a3b8; margin-bottom:8px;">${c.quote}</p>
+          <div style="font-size:12px; color:#facc15; font-weight:bold;">Vel. Máx: ${Math.round(c.topSpeed * 3.9)} km/h</div>
+        </div>
+      `).join('');
+
+      document.getElementById('track-grid').innerHTML = TRACKS.map((t, idx) => `
+        <div class="select-card ${t.id === selectedTrackId ? 'active' : ''}" onclick="selectTrack('${t.id}')">
+          <div style="display:flex; justify-content:space-between; font-size:11px; color:#94a3b8; margin-bottom:6px;">
+            <span>GP ${idx + 1}</span>
+            <span style="color:#facc15; font-weight:bold;">${t.diff}</span>
+          </div>
+          <strong style="font-size:17px; display:block; margin-bottom:6px;">${t.name}</strong>
+          <div style="height:6px; border-radius:4px; background:${t.curb};"></div>
+        </div>
+      `).join('');
+    }
+    window.selectChar = (id) => { selectedCharId = id; renderCards(); };
+    window.selectTrack = (id) => { selectedTrackId = id; renderCards(); };
+    renderCards();
+
+    function showScreen(id) {
+      ['menu-main', 'menu-chars', 'menu-tracks', 'menu-podium'].forEach(s => {
+        document.getElementById(s).style.display = s === id ? 'flex' : 'none';
+      });
+    }
+
+    let gameState = 'menu', raceTimer = 0;
+    function startRace() {
+      initAudio();
+      loadTrack(selectedTrackId, selectedCharId);
+      raceTimer = 0;
+      showScreen('none');
+      document.getElementById('hud').style.display = 'flex';
+      if (window.innerWidth < 768) document.getElementById('virtual-controls').style.display = 'flex';
+      gameState = 'racing';
+    }
+
+    document.getElementById('btn-quick').onclick = startRace;
+    document.getElementById('btn-chars').onclick = () => showScreen('menu-chars');
+    document.getElementById('btn-chars-confirm').onclick = () => showScreen('menu-tracks');
+    document.getElementById('btn-chars-back').onclick = () => showScreen('menu-main');
+    document.getElementById('btn-tracks').onclick = () => showScreen('menu-tracks');
+    document.getElementById('btn-tracks-confirm').onclick = startRace;
+    document.getElementById('btn-tracks-back').onclick = () => showScreen('menu-main');
+    document.getElementById('btn-restart').onclick = startRace;
+    document.getElementById('btn-menu').onclick = () => { gameState = 'menu'; document.getElementById('hud').style.display = 'none'; showScreen('menu-main'); };
+    document.getElementById('btn-back-menu').onclick = () => { gameState = 'menu'; document.getElementById('hud').style.display = 'none'; showScreen('menu-main'); };
+    document.getElementById('btn-cam').onclick = () => { cameraMode = (cameraMode + 1) % 3; };
+
+    const input = { forward: false, backward: false, left: false, right: false, drift: false, boost: false };
+    window.addEventListener('keydown', e => {
+      initAudio();
+      if (e.key === 'w' || e.key === 'ArrowUp') input.forward = true;
+      if (e.key === 's' || e.key === 'ArrowDown') input.backward = true;
+      if (e.key === 'a' || e.key === 'ArrowLeft') input.left = true;
+      if (e.key === 'd' || e.key === 'ArrowRight') input.right = true;
+      if (e.key === 'Shift') input.drift = true;
+      if (e.key === ' ') input.boost = true;
+      if (e.key === 'c' || e.key === 'C') cameraMode = (cameraMode + 1) % 3;
+      if (e.key === 'r' || e.key === 'R') resetCar();
+    });
+    window.addEventListener('keyup', e => {
+      if (e.key === 'w' || e.key === 'ArrowUp') input.forward = false;
+      if (e.key === 's' || e.key === 'ArrowDown') input.backward = false;
+      if (e.key === 'a' || e.key === 'ArrowLeft') input.left = false;
+      if (e.key === 'd' || e.key === 'ArrowRight') input.right = false;
+      if (e.key === 'Shift') input.drift = false;
+      if (e.key === ' ') input.boost = false;
+    });
+
+    function bindTouch(id, key) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener('touchstart', e => { e.preventDefault(); initAudio(); input[key] = true; });
+      el.addEventListener('touchend', e => { e.preventDefault(); input[key] = false; });
+    }
+    bindTouch('v-left', 'left'); bindTouch('v-right', 'right');
+    bindTouch('v-gas', 'forward'); bindTouch('v-brake', 'backward');
+    bindTouch('v-drift', 'drift'); bindTouch('v-nitro', 'boost');
+
+    function resetCar() {
+      if (!cars[0] || !curve) return;
+      const p = cars[0];
+      const f = sampleFrame(p.splineT);
+      p.mesh.position.copy(f.point).addScaledVector(f.normal, 0.2);
+      const zAxis = f.tangent.clone().normalize();
+      const xAxis = new THREE.Vector3().crossVectors(f.normal, zAxis).normalize();
+      const yAxis = new THREE.Vector3().crossVectors(zAxis, xAxis).normalize();
+      p.mesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(xAxis, yAxis, zAxis));
+      p.yaw = Math.atan2(zAxis.x, zAxis.z);
+      p.latVel = 0;
+      p.speed = 10;
+    }
+    document.getElementById('btn-reset').onclick = resetCar;
+
+    loadTrack('interlagos', 'senna_mp4');
+
+    let lastTime = performance.now();
+    function animate(now) {
+      requestAnimationFrame(animate);
+      const dt = Math.min((now - lastTime) / 1000, 0.1);
+      lastTime = now;
+
+      if (gameState === 'menu') {
+        const angle = now * 0.00025;
+        camera.position.set(60 + Math.sin(angle) * 150, 38, 160 + Math.cos(angle) * 150);
+        camera.lookAt(60, 2, 160);
+      } else if (gameState === 'racing' && cars[0]) {
+        raceTimer += dt;
+        const player = cars[0];
+        const frame = sampleFrame(player.splineT);
+
+        if (input.boost && player.boost > 5) {
+          player.boost = Math.max(0, player.boost - dt * 25);
+          player.speed = THREE.MathUtils.damp(player.speed, player.maxSpeed * 1.3, 4, dt);
+        } else if (input.forward) {
+          player.speed = THREE.MathUtils.damp(player.speed, player.maxSpeed, 3, dt);
+          player.boost = Math.min(100, player.boost + dt * (input.drift ? 20 : 5));
+        } else if (input.backward) {
+          player.speed = THREE.MathUtils.damp(player.speed, -15, 6, dt);
+        } else {
+          player.speed = THREE.MathUtils.damp(player.speed, 0, 5, dt);
+        }
+
+        const speedRatio = Math.min(1, Math.abs(player.speed) / 24);
+        const maxSteer = input.drift ? 1.8 : 1.25;
+        let yawRate = 0;
+        const turnSign = player.speed >= 0 ? 1 : -1;
+        if (input.left) yawRate = maxSteer * speedRatio * turnSign;
+        if (input.right) yawRate = -maxSteer * speedRatio * turnSign;
+        player.yaw += yawRate * dt;
+
+        const horizFwd = new THREE.Vector3(Math.sin(player.yaw), 0, Math.cos(player.yaw));
+        const projFwd = horizFwd.clone().addScaledVector(frame.normal, -horizFwd.dot(frame.normal));
+        if (projFwd.lengthSq() < 0.0001) projFwd.copy(frame.tangent); else projFwd.normalize();
+        const projLeft = new THREE.Vector3().crossVectors(frame.normal, projFwd).normalize();
+
+        player.speed -= projFwd.y * 15 * dt;
+        const netLat = -yawRate * player.speed * 0.42 - 32 * projLeft.y;
+        player.latVel = THREE.MathUtils.damp(player.latVel + netLat * dt, 0, input.drift ? 3.8 : 9.4, dt);
+
+        player.mesh.position.addScaledVector(projFwd, player.speed * dt);
+        player.mesh.position.addScaledVector(projLeft, player.latVel * dt);
+
+        const bestT = findClosestT(player.mesh.position, player.splineT);
+        const newFrame = sampleFrame(bestT);
+        let latOffset = player.mesh.position.clone().sub(newFrame.point).dot(newFrame.right);
+        const maxLat = activeTrack.width * 0.5 + 0.5;
+        if (Math.abs(latOffset) > maxLat) {
+          const s = Math.sign(latOffset);
+          player.mesh.position.addScaledVector(newFrame.right, -s * (Math.abs(latOffset) - maxLat));
+          player.latVel *= -0.2;
+          player.speed *= Math.max(0.75, 1 - 1.1 * dt);
+          latOffset = s * maxLat;
+        }
+        const surfY = newFrame.point.y + newFrame.right.y * latOffset + 0.14;
+        player.mesh.position.y = THREE.MathUtils.damp(player.mesh.position.y, surfY, 24, dt);
+
+        const zAxis = new THREE.Vector3(Math.sin(player.yaw), 0, Math.cos(player.yaw));
+        zAxis.addScaledVector(newFrame.normal, -zAxis.dot(newFrame.normal)).normalize();
+        const xAxis = new THREE.Vector3().crossVectors(newFrame.normal, zAxis).normalize();
+        const yAxis = new THREE.Vector3().crossVectors(zAxis, xAxis).normalize();
+        player.mesh.quaternion.slerp(new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(xAxis, yAxis, zAxis)), 1 - Math.exp(-16 * dt));
+
+        const fwd = zAxis.clone();
+
+        if (player.lastT > 0.85 && bestT < 0.15) {
+          player.lap++;
+          if (player.lap > 3) {
+            gameState = 'podium';
+            document.getElementById('hud').style.display = 'none';
+            document.getElementById('virtual-controls').style.display = 'none';
+            document.getElementById('pod-pos').innerText = 'P' + player.rank;
+            const m = Math.floor(raceTimer / 60), s = Math.floor(raceTimer % 60);
+            document.getElementById('pod-time').innerText = (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+            showScreen('menu-podium');
+          }
+        }
+        player.lastT = bestT;
+        player.splineT = bestT;
+
+        for (let i = 1; i < 8; i++) {
+          const ai = cars[i];
+          const prevT = ai.splineT;
+          ai.splineT = (ai.splineT + (ai.maxSpeed * 0.92 * dt) / trackLength) % 1;
+          if (prevT > 0.85 && ai.splineT < 0.15) ai.lap++;
+          const af = sampleFrame(ai.splineT);
+          const lane = ((i % 3) - 1) * (activeTrack.width * 0.22);
+          const target = af.point.clone().addScaledVector(af.right, lane).addScaledVector(af.normal, 0.14);
+          ai.mesh.position.lerp(target, 0.25);
+          const az = af.tangent.clone();
+          const ax = new THREE.Vector3().crossVectors(af.normal, az).normalize();
+          const ay = new THREE.Vector3().crossVectors(az, ax).normalize();
+          ai.mesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(ax, ay, az));
+        }
+
+        const ranked = [...cars].sort((a, b) => (b.lap + b.splineT) - (a.lap + a.splineT));
+        ranked.forEach((c, idx) => c.rank = idx + 1);
+
+        if (cameraMode === 1) {
+          const tcamPos = player.mesh.position.clone().addScaledVector(fwd, -0.3).add(new THREE.Vector3(0, 1.38, 0));
+          camera.position.copy(tcamPos);
+          camera.lookAt(tcamPos.clone().addScaledVector(fwd, 26).add(new THREE.Vector3(0, -1.2, 0)));
+        } else if (cameraMode === 2) {
+          camera.position.lerp(player.mesh.position.clone().addScaledVector(fwd, -16).add(new THREE.Vector3(0, 8.5, 0)), 0.14);
+          camera.lookAt(player.mesh.position.clone().add(new THREE.Vector3(0, 1.5, 0)));
+        } else {
+          camera.position.lerp(player.mesh.position.clone().addScaledVector(fwd, -8.5).add(new THREE.Vector3(0, 3.2, 0)), 0.16);
+          camera.lookAt(player.mesh.position.clone().addScaledVector(fwd, 4).add(new THREE.Vector3(0, 1.0, 0)));
+        }
+
+        document.getElementById('hud-pos').innerText = 'P' + player.rank;
+        document.getElementById('hud-speed').innerText = Math.round(Math.abs(player.speed) * 3.9);
+        document.getElementById('hud-lap').innerText = Math.max(1, Math.min(3, player.lap));
+        document.getElementById('hud-nitro-bar').style.width = player.boost + '%';
+        const m = Math.floor(raceTimer / 60), s = Math.floor(raceTimer % 60);
+        document.getElementById('hud-time').innerText = (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+
+        if (engineGain && audioCtx) {
+          const norm = Math.abs(player.speed) / player.maxSpeed;
+          engineGain.gain.setTargetAtTime(norm * 0.18 + 0.04, audioCtx.currentTime, 0.05);
+          engineOsc1.frequency.setTargetAtTime(105 + norm * 280, audioCtx.currentTime, 0.05);
+          engineOsc2.frequency.setTargetAtTime(210 + norm * 560, audioCtx.currentTime, 0.05);
+        }
+      }
+
+      renderer.render(scene, camera);
+    }
+    requestAnimationFrame(animate);
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+  </script>
+</body>
+</html>

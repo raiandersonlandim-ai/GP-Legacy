@@ -1,0 +1,201 @@
+{
+  "entities": {
+    "UserSaveDocument": {
+      "title": "UserSaveDocument",
+      "description": "Documento único por usuário armazenando perfil do piloto, progresso do Modo História, Minha Carreira, carros desbloqueados e configurações.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "ID do usuário no Firebase Auth (igual ao documentId).",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "description": "Nome público do piloto.",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "E-mail do usuário autenticado.",
+          "maxLength": 160
+        },
+        "version": {
+          "type": "integer",
+          "description": "Versão do esquema do documento de progresso."
+        },
+        "pilot": {
+          "type": "object",
+          "description": "Dados e customização do piloto e carro selecionado (nome, número, capacete, pintura, preset)."
+        },
+        "storyProgress": {
+          "type": "object",
+          "description": "Progresso no Modo História (capítulo desbloqueado, conclusão, selos e estrelas por capítulo, troféus, pistas e recordes)."
+        },
+        "myCareer": {
+          "type": "object",
+          "description": "Estado completo salvo do modo Minha Carreira (ou null quando não iniciado)."
+        },
+        "unlockedCars": {
+          "type": "array",
+          "description": "Lista de IDs dos carros desbloqueados na garagem."
+        },
+        "settings": {
+          "type": "object",
+          "description": "Configurações de áudio, gráficos, controles, câmeras e assistências."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp do servidor na criação da conta."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp do servidor na última atualização."
+        }
+      },
+      "required": [
+        "uid",
+        "username",
+        "email",
+        "version",
+        "pilot",
+        "storyProgress",
+        "myCareer",
+        "unlockedCars",
+        "settings",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Registro público de piloto autenticado no Ranking Regional e Mundial do Modo Minha Carreira (sem dados pessoais/PII).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "UID do usuário autenticado (igual ao documentId).",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "driverName": {
+          "type": "string",
+          "description": "Nome público do piloto personalizado.",
+          "minLength": 2,
+          "maxLength": 48
+        },
+        "countryCode": {
+          "type": "string",
+          "description": "Código ISO curto do país do piloto.",
+          "minLength": 2,
+          "maxLength": 4
+        },
+        "nationality": {
+          "type": "string",
+          "description": "Nacionalidade exibida no ranking.",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "region": {
+          "type": "string",
+          "description": "Região geográfica para classificação regional.",
+          "enum": ["america_sul", "europa", "america_norte", "asia_oceania"]
+        },
+        "teamName": {
+          "type": "string",
+          "description": "Nome da equipe atual do piloto.",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "tier": {
+          "type": "string",
+          "description": "Categoria atual na carreira.",
+          "enum": ["kart", "f4", "f3", "f2", "f1"]
+        },
+        "carNumber": {
+          "type": "string",
+          "description": "Número do carro do piloto.",
+          "minLength": 1,
+          "maxLength": 4
+        },
+        "rating": {
+          "type": "number",
+          "description": "Pontuação oficial de rating do piloto (0 a 100)."
+        },
+        "seasonNumber": {
+          "type": "integer",
+          "description": "Temporada atual."
+        },
+        "championships": {
+          "type": "integer",
+          "description": "Total de títulos conquistados."
+        },
+        "wins": {
+          "type": "integer",
+          "description": "Total de vitórias na carreira."
+        },
+        "podiums": {
+          "type": "integer",
+          "description": "Total de pódios na carreira."
+        },
+        "poles": {
+          "type": "integer",
+          "description": "Total de pole positions."
+        },
+        "fastestLaps": {
+          "type": "integer",
+          "description": "Total de voltas mais rápidas."
+        },
+        "potdAwards": {
+          "type": "integer",
+          "description": "Total de prêmios de Piloto do Dia."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp do servidor na última atualização do ranking."
+        }
+      },
+      "required": [
+        "uid",
+        "driverName",
+        "countryCode",
+        "nationality",
+        "region",
+        "teamName",
+        "tier",
+        "carNumber",
+        "rating",
+        "seasonNumber",
+        "championships",
+        "wins",
+        "podiums",
+        "poles",
+        "fastestLaps",
+        "potdAwards",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserSaveDocument"
+      },
+      "description": "Documento único de progresso e perfil por usuário autenticado (Firebase Auth UID)."
+    },
+    "/leaderboard/{entryId}": {
+      "schema": {
+        "$ref": "#/entities/LeaderboardEntry"
+      },
+      "description": "Ranking Regional e Mundial dos jogadores autenticados no Modo Minha Carreira; cada usuário escreve apenas seu próprio registro."
+    }
+  }
+}

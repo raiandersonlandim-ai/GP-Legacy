@@ -1,0 +1,11 @@
+{
+  "name": "Nitro Arcade 3D",
+  "short_name": "Nitro Arcade",
+  "description": "Simulador de corrida 3D estilo Fórmula 1 com Modo História de Ayrton Senna, Minha Carreira completa e 16 circuitos internacionais.",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#050811",
+  "theme_color": "#050811",
+  "lang": "pt-BR"
+}

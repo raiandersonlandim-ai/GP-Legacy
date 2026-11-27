@@ -1,0 +1,18 @@
+{
+  "name": "GP Legacy",
+  "short_name": "GP Legacy",
+  "description": "Simulador de corrida 3D estilo Fórmula 1 com Modo História de Ayrton Senna, Minha Carreira completa e 16 circuitos internacionais.",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#050811",
+  "theme_color": "#050811",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
