@@ -19,6 +19,8 @@ export interface GpuCapabilities {
   isWebGL2: boolean;
   isSoftwareGl: boolean;
   isMobile: boolean;
+  isTablet: boolean;
+  isIntegratedGpu: boolean;
   cpuCores: number;
   deviceMemoryGb: number;
   gpuRendererName: string;
@@ -140,10 +142,11 @@ export const DEFAULT_CUSTOM_GRAPHICS: CustomGraphicsSettings = {
 
 export function normalizeGraphicsQuality(
   raw: unknown,
-  fallback: PlayerSettings['graphicsQuality'] = 'medium'
+  fallback: PlayerSettings['graphicsQuality'] = 'auto'
 ): PlayerSettings['graphicsQuality'] {
   if (raw === 'extreme') return 'ultra';
   if (
+    raw === 'auto' ||
     raw === 'very_low' ||
     raw === 'low' ||
     raw === 'medium' ||
@@ -157,9 +160,16 @@ export function normalizeGraphicsQuality(
 }
 
 export function getPresetCustomGraphics(
-  quality: PlayerSettings['graphicsQuality']
+  quality: PlayerSettings['graphicsQuality'],
+  gpuCaps?: GpuCapabilities | null
 ): CustomGraphicsSettings {
-  switch (quality) {
+  const effectiveQuality =
+    quality === 'auto'
+      ? gpuCaps
+        ? detectRecommendedGraphicsQuality(gpuCaps)
+        : 'high'
+      : quality;
+  switch (effectiveQuality) {
     case 'very_low':
       return {
         shadowQuality: 'off',
@@ -291,9 +301,26 @@ export function detectGpuCapabilities(
   }
 
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
-  const isMobile =
-    /Android|iPhone|iPad|iPod|Mobile/i.test(ua) ||
-    (typeof window !== 'undefined' && window.innerWidth < 820 && 'ontouchstart' in window);
+  const hasTouch =
+    typeof window !== 'undefined' &&
+    ('ontouchstart' in window || (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0));
+  const minViewport =
+    typeof window !== 'undefined'
+      ? Math.min(window.innerWidth || 1280, window.innerHeight || 720)
+      : 720;
+  const maxViewport =
+    typeof window !== 'undefined'
+      ? Math.max(window.innerWidth || 1280, window.innerHeight || 720)
+      : 1280;
+  const isTablet =
+    /iPad|Tablet|PlayBook|Silk/i.test(ua) ||
+    (/Macintosh/i.test(ua) && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1) ||
+    (/Android/i.test(ua) && !/Mobile/i.test(ua)) ||
+    (hasTouch && minViewport >= 600 && maxViewport <= 1380);
+  const isPhone =
+    /Android.*Mobile|iPhone|iPod|Mobile/i.test(ua) ||
+    (hasTouch && minViewport < 600);
+  const isMobile = isPhone || isTablet;
   const cpuCores =
     typeof navigator !== 'undefined' && typeof navigator.hardwareConcurrency === 'number'
       ? Math.max(2, navigator.hardwareConcurrency)
@@ -305,6 +332,13 @@ export function detectGpuCapabilities(
       ? (navigator as unknown as { deviceMemory?: number }).deviceMemory
       : undefined;
   const deviceMemoryGb = typeof rawDevMem === 'number' && rawDevMem > 0 ? rawDevMem : isMobile ? 4 : 8;
+  const isIntegratedGpu =
+    !isMobile &&
+    !isSoftwareGl &&
+    (!STRONG_PC_GPU_RE.test(gpuRendererName) ||
+      INTEGRATED_GPU_RE.test(gpuRendererName)) &&
+    (INTEGRATED_GPU_RE.test(gpuRendererName) ||
+      gpuRendererName === 'WebGL Hardware' && (deviceMemoryGb < 8 || cpuCores < 6 || maxSamples < 4));
 
   return {
     maxTextureSize: caps.maxTextureSize || 4096,
@@ -316,6 +350,8 @@ export function detectGpuCapabilities(
     isWebGL2: caps.isWebGL2,
     isSoftwareGl,
     isMobile,
+    isTablet,
+    isIntegratedGpu,
     cpuCores,
     deviceMemoryGb,
     gpuRendererName,
@@ -323,17 +359,20 @@ export function detectGpuCapabilities(
 }
 
 const STRONG_PC_GPU_RE =
-  /RTX|GeForce (GTX|RTX)|Radeon RX|RX [56789]\d{2,3}|Radeon PRO|Radeon (680M|760M|780M|880M|890M)|Arc [AB]\d{3}|Arc Graphics|Apple M[1-9]|Apple GPU|Quadro|TITAN|RADV|NVK/i;
-const MODERN_IGPU_RE = /Iris.*Xe|Radeon|AMD|Intel.*Arc|Mesa Intel/i;
-const WEAK_IGPU_RE = /Intel.*(UHD|HD Graphics [2-6]\d{2})|Mali|Adreno|SwiftShader|llvmpipe/i;
+  /RTX|GeForce (GTX|RTX)|Radeon RX|RX\s?[456789]\d{2,3}|Radeon PRO|Arc [AB]\d{3}|Apple M\d|Quadro|TITAN|RADV|NVK/i;
+const INTEGRATED_GPU_RE =
+  /Intel|UHD|Iris|HD Graphics|Mesa Intel|Radeon\(TM\) Graphics|Radeon Graphics|Vega|610M|660M|680M|740M|760M|780M|860M|880M|890M|Mali|Adreno|PowerVR/i;
+const MODERN_IGPU_RE = /Iris.*Xe|Radeon (680M|760M|780M|880M|890M|Graphics)|Arc Graphics|Mesa Intel|Vega/i;
+const WEAK_IGPU_RE = /Intel.*(UHD|HD Graphics [2-6]\d{2})|Mali|Adreno|PowerVR|SwiftShader|llvmpipe/i;
 
 export function isStrongDesktopGpu(gpuCaps: GpuCapabilities): boolean {
-  if (gpuCaps.isMobile || gpuCaps.isSoftwareGl) return false;
+  if (gpuCaps.isMobile || gpuCaps.isTablet || gpuCaps.isSoftwareGl || gpuCaps.isIntegratedGpu) {
+    return false;
+  }
   const gpu = gpuCaps.gpuRendererName || '';
   return (
-    gpuCaps.maxTextureSize >= 8192 &&
-    gpuCaps.maxSamples >= 4 &&
-    STRONG_PC_GPU_RE.test(gpu)
+    gpuCaps.maxTextureSize >= 4096 &&
+    (STRONG_PC_GPU_RE.test(gpu) || (gpuCaps.maxSamples >= 4 && gpuCaps.deviceMemoryGb >= 8 && gpuCaps.cpuCores >= 6))
   );
 }
 
@@ -341,19 +380,23 @@ export function detectRecommendedGraphicsQuality(
   gpuCaps: GpuCapabilities
 ): PlayerSettings['graphicsQuality'] {
   if (gpuCaps.isSoftwareGl) return 'very_low';
-  if (gpuCaps.isMobile) {
-    if (gpuCaps.maxTextureSize >= 4096 && gpuCaps.deviceMemoryGb >= 6 && gpuCaps.cpuCores >= 6) {
+  if (gpuCaps.isMobile || gpuCaps.isTablet) {
+    if (
+      gpuCaps.maxTextureSize >= 4096 &&
+      gpuCaps.deviceMemoryGb >= 6 &&
+      gpuCaps.cpuCores >= 6 &&
+      !WEAK_IGPU_RE.test(gpuCaps.gpuRendererName || '')
+    ) {
       return 'medium';
     }
-    if (gpuCaps.maxTextureSize >= 4096 && gpuCaps.deviceMemoryGb >= 4) {
-      return 'low';
-    }
-    return 'very_low';
+    return 'low';
   }
-  const gpu = gpuCaps.gpuRendererName || '';
   if (isStrongDesktopGpu(gpuCaps)) return 'high';
+  const gpu = gpuCaps.gpuRendererName || '';
   if (
     gpuCaps.maxTextureSize >= 4096 &&
+    gpuCaps.deviceMemoryGb >= 8 &&
+    gpuCaps.cpuCores >= 4 &&
     (!WEAK_IGPU_RE.test(gpu) || MODERN_IGPU_RE.test(gpu))
   ) {
     return 'medium';
@@ -371,6 +414,7 @@ export function detectRecommendedGridSize(gpuCaps: GpuCapabilities): 8 | 12 | 16
   }
   const gpu = gpuCaps.gpuRendererName || '';
   const isStrongDesktop =
+    !gpuCaps.isIntegratedGpu &&
     gpuCaps.maxTextureSize >= 8192 &&
     gpuCaps.maxSamples >= 4 &&
     gpuCaps.cpuCores >= 6 &&
@@ -405,11 +449,15 @@ export function resolveGraphicsProfile(
   settings: PlayerSettings,
   gpuCaps: GpuCapabilities
 ): ResolvedGraphicsProfile {
-  const normalizedQuality = normalizeGraphicsQuality(settings.graphicsQuality, 'high');
-  const mobile = gpuCaps.isMobile;
+  const normalizedQuality = normalizeGraphicsQuality(settings.graphicsQuality, 'auto');
+  const mobile = gpuCaps.isMobile || gpuCaps.isTablet;
   const softGl = gpuCaps.isSoftwareGl;
+  const autoResolvedTier =
+    normalizedQuality === 'auto' ? detectRecommendedGraphicsQuality(gpuCaps) : null;
   const isUltraBlockedOnMobile = (mobile || softGl) && normalizedQuality === 'ultra';
-  const effectiveQuality: PlayerSettings['graphicsQuality'] = isUltraBlockedOnMobile
+  const effectiveQuality: PlayerSettings['graphicsQuality'] = autoResolvedTier
+    ? autoResolvedTier
+    : isUltraBlockedOnMobile
     ? softGl
       ? 'very_low'
       : 'high'
@@ -569,40 +617,37 @@ export function resolveGraphicsProfile(
   const isUltraActive = !mobile && !softGl && effectiveQuality === 'ultra';
   const maxTex = gpuCaps.maxTextureSize;
   const maxAniso = Math.max(1, gpuCaps.maxAnisotropy);
+  if (autoResolvedTier) {
+    profileLabel = `Auto (${profileLabel.split(' (')[0]})`;
+  }
 
-  // Low tier disables dynamic directional shadows on mobile for silky FPS, uses 512px lightweight on PC
+  // Mobile/tablet and software WebGL disable dynamic shadow maps for high FPS
   const enableShadows =
     !PERF_FLAGS.noShadows &&
     !softGl &&
-    shadowQuality !== 'off' &&
-    !(mobile && shadowQuality === 'low');
+    !mobile &&
+    shadowQuality !== 'off';
   const effectiveFollowCarShadows = enableShadows && followCarShadows;
 
   const rawShadowSize =
     shadowQuality === 'ultra'
-      ? mobile
-        ? 1280
-        : 1536
+      ? 2048
       : shadowQuality === 'high'
-      ? mobile
-        ? 1024
-        : 1536
+      ? 1024
       : shadowQuality === 'medium'
-      ? mobile
-        ? 768
-        : 1024
+      ? 1024
       : 512;
   const shadowMapSize = Math.min(maxTex, rawShadowSize);
 
   const shadowFrustumHalf = !effectiveFollowCarShadows
-    ? 96
+    ? 80
     : shadowQuality === 'ultra'
-    ? 34
+    ? 28
     : shadowQuality === 'high'
-    ? 52
+    ? 32
     : shadowQuality === 'medium'
-    ? 64
-    : 54;
+    ? 38
+    : 42;
 
   const shadowRadius =
     shadowQuality === 'ultra'
@@ -734,9 +779,7 @@ export function resolveGraphicsProfile(
   const enableDetailProps = sceneryDetail !== 'very_low' && sceneryDetail !== 'low';
 
   const asphaltTexSize =
-    textureQuality === 'extreme' || textureQuality === 'ultra'
-      ? Math.min(maxTex, mobile ? 1024 : 2048)
-      : textureQuality === 'high'
+    textureQuality === 'extreme' || textureQuality === 'ultra' || textureQuality === 'high'
       ? Math.min(maxTex, 1024)
       : 512;
 
@@ -751,7 +794,7 @@ export function resolveGraphicsProfile(
 
   const anisotropy =
     textureQuality === 'extreme' || textureQuality === 'ultra'
-      ? Math.min(mobile ? 6 : 12, maxAniso)
+      ? Math.min(mobile ? 4 : 8, maxAniso)
       : textureQuality === 'high'
       ? Math.min(mobile ? 4 : 8, maxAniso)
       : textureQuality === 'medium'
@@ -761,12 +804,12 @@ export function resolveGraphicsProfile(
   const useNormalMap = textureQuality !== 'very_low' && textureQuality !== 'low';
 
   // Keep HalfFloat Bloom & GTAO SSAO strictly off on mobile and software WebGL so mobile stays lightweight
-  const enableBloom = !PERF_FLAGS.noBloom && !softGl && !mobile && bloom;
+  const enableBloom = !PERF_FLAGS.noPost && !PERF_FLAGS.noBloom && !softGl && !mobile && bloom;
   const bloomStrength = 0.16;
   const bloomThreshold = 1.38;
   const bloomRadius = 0.36;
 
-  const enableSsao = !PERF_FLAGS.noSSAO && !softGl && !mobile && ssao;
+  const enableSsao = !PERF_FLAGS.noPost && !PERF_FLAGS.noSSAO && !softGl && !mobile && ssao;
   const ssaoRadius = 0.52;
   const ssaoSamples = 4;
   const ssaoIntensity = 0.56;
@@ -955,17 +998,17 @@ export function resolveDynamicResolutionConfig(
     return {
       mode: 'performance',
       enabled: true,
-      floor: 0.65,
-      triggerMs: 17.8,
-      recoverMs: 15.8,
+      floor: 0.6,
+      triggerMs: 22.2,
+      recoverMs: 17.24,
     };
   }
   return {
     mode: 'balanced',
     enabled: true,
-    floor: 0.72,
-    triggerMs: 20.5,
-    recoverMs: 16.6,
+    floor: 0.6,
+    triggerMs: 25.0,
+    recoverMs: 17.24,
   };
 }
 
@@ -1003,16 +1046,18 @@ export function resolveTargetResolution(
     1024,
     Math.min(gpuCaps.maxRenderbufferSize, gpuCaps.maxViewportWidth, gpuCaps.maxViewportHeight)
   );
+  const isMobileOrTablet = gpuCaps.isMobile || gpuCaps.isTablet;
+  const maxDeviceDpr = isMobileOrTablet ? 1.0 : 1.5;
   const maxDprByHw = Math.min(maxSafeDim / safeW, maxSafeDim / safeH);
-  const maxSafetyDpr = gpuCaps.isMobile ? Math.min(2.6, maxDprByHw) : Math.min(4.0, maxDprByHw);
+  const maxSafetyDpr = Math.min(maxDeviceDpr, maxDprByHw);
 
   const isLandscape = safeW >= safeH;
   const longCss = isLandscape ? safeW : safeH;
   const shortCss = isLandscape ? safeH : safeW;
 
-  let desiredBaseDpr = nativeDpr;
-  let desiredTargetW = Math.floor(safeW * nativeDpr);
-  let desiredTargetH = Math.floor(safeH * nativeDpr);
+  let desiredBaseDpr = Math.min(nativeDpr, maxSafetyDpr);
+  let desiredTargetW = Math.floor(safeW * desiredBaseDpr);
+  let desiredTargetH = Math.floor(safeH * desiredBaseDpr);
 
   if (preset === '720p') {
     const scale = 720 / shortCss;
@@ -1033,24 +1078,24 @@ export function resolveTargetResolution(
     const scaleForShort = 2160 / shortCss;
     const scaleForLong = 3840 / longCss;
     const needed4kScale = Math.max(scaleForShort, scaleForLong);
-    desiredTargetW = Math.floor(safeW * needed4kScale);
-    desiredTargetH = Math.floor(safeH * needed4kScale);
     desiredBaseDpr = Math.min(needed4kScale, maxSafetyDpr);
+    desiredTargetW = Math.floor(safeW * desiredBaseDpr);
+    desiredTargetH = Math.floor(safeH * desiredBaseDpr);
   } else {
-    const rawQ = normalizeGraphicsQuality(settings.graphicsQuality, 'high');
-    const q = gpuCaps.isMobile && rawQ === 'ultra' ? 'high' : rawQ;
+    const rawQ = normalizeGraphicsQuality(settings.graphicsQuality, 'auto');
+    const resolvedQ = rawQ === 'auto' ? detectRecommendedGraphicsQuality(gpuCaps) : rawQ;
+    const q = isMobileOrTablet && resolvedQ === 'ultra' ? 'high' : resolvedQ;
     const cssPixels = safeW * safeH;
 
-    if (gpuCaps.isMobile) {
-      // Mobile Auto: balance crisp short-edge clarity (480p-720p) with strict fill-rate pixel budget
+    if (isMobileOrTablet) {
       const mobileCfg =
         q === 'very_low'
-          ? { targetShortPx: 480, maxPixels: 500_000, minDpr: 0.72, maxDpr: 1.4 }
+          ? { targetShortPx: 480, maxPixels: 500_000, minDpr: 0.65, maxDpr: 0.85 }
           : q === 'low'
-          ? { targetShortPx: 540, maxPixels: 700_000, minDpr: 0.8, maxDpr: 1.65 }
+          ? { targetShortPx: 540, maxPixels: 700_000, minDpr: 0.72, maxDpr: 1.0 }
           : q === 'medium'
-          ? { targetShortPx: 660, maxPixels: 1_050_000, minDpr: 0.9, maxDpr: 1.95 }
-          : { targetShortPx: 720, maxPixels: 1_400_000, minDpr: 1.0, maxDpr: 2.25 };
+          ? { targetShortPx: 660, maxPixels: 1_050_000, minDpr: 0.8, maxDpr: 1.0 }
+          : { targetShortPx: 720, maxPixels: 1_400_000, minDpr: 0.85, maxDpr: 1.0 };
 
       const idealShortDpr = mobileCfg.targetShortPx / shortCss;
       const budgetMaxDpr = Math.sqrt(mobileCfg.maxPixels / Math.max(1, cssPixels));
@@ -1058,7 +1103,6 @@ export function resolveTargetResolution(
       const dprLower = Math.min(mobileCfg.minDpr, dprUpper);
       desiredBaseDpr = THREE.MathUtils.clamp(idealShortDpr, dprLower, dprUpper);
     } else {
-      // Desktop Auto: prevent 4K fill-rate crush on iGPUs/low presets while allowing native 1080p/1440p on scaled displays
       const strongGpu = isStrongDesktopGpu(gpuCaps);
       const desktopCfg =
         q === 'very_low'
@@ -1066,10 +1110,10 @@ export function resolveTargetResolution(
           : q === 'low'
           ? { maxPixels: 1_450_000, maxDpr: 1.0 }
           : q === 'medium'
-          ? { maxPixels: 2_120_000, maxDpr: 1.5 }
+          ? { maxPixels: 2_120_000, maxDpr: 1.25 }
           : q === 'ultra'
-          ? { maxPixels: strongGpu ? 5_200_000 : 3_100_000, maxDpr: 2.0 }
-          : { maxPixels: strongGpu ? 3_750_000 : 2_350_000, maxDpr: strongGpu ? 2.0 : 1.5 };
+          ? { maxPixels: strongGpu ? 4_200_000 : 2_800_000, maxDpr: 1.5 }
+          : { maxPixels: strongGpu ? 3_200_000 : 2_350_000, maxDpr: 1.5 };
 
       const budgetMaxDpr = Math.sqrt(desktopCfg.maxPixels / Math.max(1, cssPixels));
       const rawDesktopDpr = Math.min(nativeDpr, desktopCfg.maxDpr, maxSafetyDpr, budgetMaxDpr);
@@ -1085,7 +1129,7 @@ export function resolveTargetResolution(
   const dynCfg = resolveDynamicResolutionConfig(settings);
   const effectiveDynScale = dynCfg.enabled ? THREE.MathUtils.clamp(dynScale, dynCfg.floor, 1.0) : 1.0;
   const appliedDpr = Number(
-    Math.max(0.55, Math.min(maxSafetyDpr, desiredBaseDpr * effectiveDynScale)).toFixed(4)
+    Math.max(0.5, Math.min(maxSafetyDpr, desiredBaseDpr * effectiveDynScale)).toFixed(4)
   );
 
   // Match THREE.WebGLRenderer.setSize() exact Math.floor(css * pixelRatio) backbuffer dimensions
@@ -1101,10 +1145,8 @@ export function resolveTargetResolution(
       limitReason = `GPU limita renderbuffer em ${maxSafeDim}px (abaixo de 3840px)`;
     } else if (effectiveDynScale < 0.99) {
       limitReason = `Resolução Dinâmica em ${Math.round(effectiveDynScale * 100)}% reduziu para ${expectedDrawingWidth}×${expectedDrawingHeight}`;
-    } else if (gpuCaps.isMobile && maxSafetyDpr < Math.max(2160 / shortCss, 3840 / longCss)) {
-      limitReason = `Limite de segurança móvel (2.6x DPR) para esta janela (${safeW}×${safeH})`;
     } else {
-      limitReason = `Escala máxima da janela/GPU atingida (${expectedDrawingWidth}×${expectedDrawingHeight})`;
+      limitReason = `Limite de pixel ratio (${maxDeviceDpr.toFixed(1)}x DPR) atingido (${expectedDrawingWidth}×${expectedDrawingHeight})`;
     }
   }
 

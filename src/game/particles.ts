@@ -702,6 +702,10 @@ export class ParticleSystem {
     }
   }
 
+  public getRainIntensity(): number {
+    return this.rainIntensity;
+  }
+
   private clearActivePools() {
     this.smokeActive = 0;
     this.sparkActive = 0;

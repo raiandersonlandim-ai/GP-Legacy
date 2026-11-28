@@ -1852,20 +1852,70 @@ export function registerCustomVictoryHook(hook: CustomVictoryClipHook | null) {
   customVictoryHook = hook;
 }
 
+export type CarMaterialTier = 'physical' | 'standard' | 'lambert';
+export type TieredSurfaceMat =
+  | THREE.MeshPhysicalMaterial
+  | THREE.MeshStandardMaterial
+  | THREE.MeshLambertMaterial;
+
+function makeTieredMaterial(
+  tier: CarMaterialTier,
+  params: THREE.MeshPhysicalMaterialParameters
+): TieredSurfaceMat {
+  if (tier === 'lambert') {
+    return new THREE.MeshLambertMaterial({
+      color: params.color,
+      map: params.map,
+      emissive: params.emissive,
+      emissiveIntensity: params.emissiveIntensity,
+      transparent: params.transparent,
+      opacity: params.opacity,
+      depthWrite: params.depthWrite,
+      side: params.side,
+    });
+  }
+  if (tier === 'standard') {
+    return new THREE.MeshStandardMaterial({
+      color: params.color,
+      map: params.map,
+      normalMap: params.normalMap,
+      normalScale: params.normalScale,
+      roughnessMap: params.roughnessMap,
+      bumpMap: params.bumpMap,
+      bumpScale: params.bumpScale,
+      roughness: params.roughness,
+      metalness: params.metalness,
+      emissive: params.emissive,
+      emissiveIntensity: params.emissiveIntensity,
+      envMapIntensity: params.envMapIntensity,
+      transparent: params.transparent,
+      opacity: params.opacity,
+      depthWrite: params.depthWrite,
+      side: params.side,
+    });
+  }
+  return new THREE.MeshPhysicalMaterial(params);
+}
+
 export interface CarVisualProfileOptions {
   carClearcoat: boolean;
   satinCarbon: boolean;
   contactShadow: boolean;
+  carMaterialTier?: CarMaterialTier;
 }
 
 let activeCarVisualProfile: CarVisualProfileOptions = {
   carClearcoat: true,
   satinCarbon: true,
   contactShadow: true,
+  carMaterialTier: 'physical',
 };
 
 export function setCarBuilderVisualProfile(opts: CarVisualProfileOptions) {
-  activeCarVisualProfile = { ...opts };
+  activeCarVisualProfile = {
+    carMaterialTier: activeCarVisualProfile.carMaterialTier ?? 'physical',
+    ...opts,
+  };
 }
 
 export function applyCarVisualProfileToObject(
@@ -1898,28 +1948,34 @@ export function applyCarVisualProfileToObject(
         if (prevCc !== (m.clearcoat > 0)) {
           m.needsUpdate = true;
         }
-      } else if (role === 'carbon' && m instanceof THREE.MeshPhysicalMaterial) {
-        const prevCc = m.clearcoat > 0;
-        const prevSheen = m.sheen > 0;
-        if (opts.satinCarbon) {
-          m.roughness = 0.84;
-          m.metalness = 0.14;
-          m.clearcoat = 0.26;
-          m.clearcoatRoughness = 0.44;
-          m.sheen = 0.28;
-          m.sheenRoughness = 0.52;
-          m.sheenColor.setHex(0x64748b);
-          m.envMapIntensity = 0.62;
-        } else {
-          m.roughness = 0.72;
-          m.metalness = 0.10;
-          m.clearcoat = 0;
-          m.clearcoatRoughness = 0.50;
-          m.sheen = 0;
-          m.envMapIntensity = 0.44;
-        }
-        if (prevCc !== (m.clearcoat > 0) || prevSheen !== (m.sheen > 0)) {
-          m.needsUpdate = true;
+      } else if (role === 'carbon') {
+        if (m instanceof THREE.MeshPhysicalMaterial) {
+          const prevCc = m.clearcoat > 0;
+          const prevSheen = m.sheen > 0;
+          if (opts.satinCarbon) {
+            m.roughness = 0.84;
+            m.metalness = 0.14;
+            m.clearcoat = 0.26;
+            m.clearcoatRoughness = 0.44;
+            m.sheen = 0.28;
+            m.sheenRoughness = 0.52;
+            m.sheenColor.setHex(0x64748b);
+            m.envMapIntensity = 0.62;
+          } else {
+            m.roughness = 0.72;
+            m.metalness = 0.10;
+            m.clearcoat = 0;
+            m.clearcoatRoughness = 0.50;
+            m.sheen = 0;
+            m.envMapIntensity = 0.44;
+          }
+          if (prevCc !== (m.clearcoat > 0) || prevSheen !== (m.sheen > 0)) {
+            m.needsUpdate = true;
+          }
+        } else if (m instanceof THREE.MeshStandardMaterial) {
+          m.roughness = opts.satinCarbon ? 0.84 : 0.72;
+          m.metalness = opts.satinCarbon ? 0.14 : 0.10;
+          m.envMapIntensity = opts.satinCarbon ? 0.62 : 0.44;
         }
       }
     }
@@ -1952,7 +2008,7 @@ export interface CarMeshComponents {
   rearWingLeftPlate: THREE.Mesh | null;
   rearWingRightPlate: THREE.Mesh | null;
   scuffOverlayMeshes: THREE.Mesh[];
-  bodyMaterials: THREE.MeshPhysicalMaterial[];
+  bodyMaterials: TieredSurfaceMat[];
   pilotGroup: THREE.Group;
   headGroup: THREE.Group;
   visorPivot: THREE.Group;
@@ -2606,13 +2662,13 @@ function getVisorMaterialColor(tint: VisorTint): { color: string; opacity: numbe
   }
 }
 
-function createIntegratedPaintMaterial(
-  baseMat: THREE.MeshPhysicalMaterial,
+function createIntegratedPaintMaterial<T extends TieredSurfaceMat>(
+  baseMat: T,
   baseHex: string,
   painter: (ctx: CanvasRenderingContext2D, size: number) => void,
   cacheKey?: string,
   texSize = 1024
-): THREE.MeshPhysicalMaterial {
+): T {
   let tex: THREE.CanvasTexture;
   if (cacheKey) {
     tex = getCachedIntegratedBodyTexture(
@@ -2646,7 +2702,7 @@ function createIntegratedPaintMaterial(
     tex.anisotropy = 8;
   }
 
-  const mat = baseMat.clone();
+  const mat = baseMat.clone() as T;
   mat.color.set('#ffffff');
   mat.map = tex;
   mat.transparent = false;
@@ -2657,12 +2713,12 @@ function createIntegratedPaintMaterial(
   return mat;
 }
 
-function createIntegratedCarbonMaterial(
-  baseCarbonMat: THREE.MeshPhysicalMaterial,
+function createIntegratedCarbonMaterial<T extends TieredSurfaceMat>(
+  baseCarbonMat: T,
   painter: (ctx: CanvasRenderingContext2D, size: number) => void,
   cacheKey?: string,
   texSize = 1024
-): THREE.MeshPhysicalMaterial {
+): T {
   let tex: THREE.CanvasTexture;
   if (cacheKey) {
     tex = getCachedIntegratedBodyTexture(
@@ -2697,7 +2753,7 @@ function createIntegratedCarbonMaterial(
     tex.anisotropy = 8;
   }
 
-  const mat = baseCarbonMat.clone();
+  const mat = baseCarbonMat.clone() as T;
   mat.color.set('#ffffff');
   mat.map = tex;
   mat.transparent = false;
@@ -3175,11 +3231,10 @@ const sharedContactShadowKart = createCompositeContactShadowTexture('kart');
 const sharedBrakeRotorTex = createBrakeRotorTexture();
 sharedBrakeRotorTex.userData = { isSharedTexture: true };
 
-const sharedModernWheelCoverMat = new THREE.MeshPhysicalMaterial({
+const sharedModernWheelCoverMat = new THREE.MeshStandardMaterial({
   map: sharedModernWheelCoverTex,
   roughness: 0.32,
   metalness: 0.28,
-  clearcoat: 0.45,
 });
 sharedModernWheelCoverMat.userData = { isSharedGlbResource: true };
 
@@ -3712,12 +3767,10 @@ function createDetailedEyeUnit(
 ): { group: THREE.Group; browMesh: THREE.Mesh; eyelidBlink: THREE.Group } {
   const group = new THREE.Group();
 
-  const scleraMat = new THREE.MeshPhysicalMaterial({
+  const scleraMat = new THREE.MeshStandardMaterial({
     color: '#f8fafc',
     roughness: 0.16,
     metalness: 0.0,
-    clearcoat: 0.9,
-    clearcoatRoughness: 0.05,
     envMapIntensity: 0.9,
   });
   const irisMat = new THREE.MeshStandardMaterial({
@@ -3726,16 +3779,14 @@ function createDetailedEyeUnit(
     metalness: 0.04,
     envMapIntensity: 0.6,
   });
-  const corneaMat = new THREE.MeshPhysicalMaterial({
+  const corneaMat = new THREE.MeshStandardMaterial({
     color: '#ffffff',
-    roughness: 0.03,
-    metalness: 0.0,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.02,
+    roughness: 0.05,
+    metalness: 0.08,
     transparent: true,
     opacity: 0.24,
     depthWrite: false,
-    envMapIntensity: 1.15,
+    envMapIntensity: 1.1,
   });
   const catchlightMat = new THREE.MeshStandardMaterial({
     color: '#ffffff',
@@ -3940,16 +3991,13 @@ function buildDetailedHairMesh(
   hairGroup.name = 'headHairGroup';
   const hairMat =
     hairMatInput ||
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: hairColor || '#261b14',
       roughness: 0.74,
       metalness: 0.04,
       normalMap: sharedHairDetails.normalMap,
       normalScale: new THREE.Vector2(0.55, 0.55),
       roughnessMap: sharedHairDetails.roughnessMap,
-      sheen: 0.34,
-      sheenRoughness: 0.62,
-      sheenColor: new THREE.Color(hairColor || '#261b14').lerp(new THREE.Color('#f8fafc'), 0.35),
       envMapIntensity: 0.48,
     });
 
@@ -4560,6 +4608,7 @@ export function buildDetailedHelmetAssembly(opts: {
   scale?: number;
   includeInteriorPads?: boolean;
   lodTier?: 'high' | 'medium' | 'low';
+  materialTier?: CarMaterialTier;
 }): {
   helmetGroup: THREE.Group;
   visorPivot: THREE.Group;
@@ -4567,6 +4616,7 @@ export function buildDetailedHelmetAssembly(opts: {
   const helmetGroup = new THREE.Group();
   const s = opts.scale ?? 1.0;
   const tier = opts.lodTier ?? 'high';
+  const matTier: CarMaterialTier = opts.materialTier ?? 'standard';
 
   const radialSegs = tier === 'high' ? 32 : tier === 'medium' ? 14 : 8;
   const heightSegs = tier === 'high' ? 26 : tier === 'medium' ? 10 : 6;
@@ -4607,7 +4657,7 @@ export function buildDetailedHelmetAssembly(opts: {
   const visorPivot = new THREE.Group();
   visorPivot.position.set(0, 0.024 * s, 0.01 * s);
 
-  const visorMat = new THREE.MeshPhysicalMaterial({
+  const visorMat = makeTieredMaterial(matTier, {
     color: new THREE.Color(opts.visorColor),
     roughness: 0.07,
     metalness: 0.16,
@@ -4637,12 +4687,12 @@ export function buildDetailedHelmetAssembly(opts: {
     return { helmetGroup, visorPivot };
   }
 
-  const rubberMat = new THREE.MeshStandardMaterial({
+  const rubberMat = makeTieredMaterial(matTier === 'lambert' ? 'lambert' : 'standard', {
     color: '#0f172a',
     roughness: 0.78,
     metalness: 0.06,
   });
-  const chinMat = new THREE.MeshPhysicalMaterial({
+  const chinMat = makeTieredMaterial(matTier, {
     color: opts.chinColor,
     roughness: 0.26,
     metalness: 0.14,
@@ -5393,9 +5443,17 @@ export function buildCar3D(
     character.sponsorText?.trim() ||
     teamLivery.sponsors.primary;
 
+  const isMobileLambert = activeCarVisualProfile.carMaterialTier === 'lambert';
+  const carTier: CarMaterialTier = isMobileLambert
+    ? 'lambert'
+    : buildOptions?.isPlayerCar === true
+    ? 'physical'
+    : 'standard';
+  const auxTier: CarMaterialTier = isMobileLambert ? 'lambert' : 'standard';
+
   const bodyBaseCc = careerUpgradeLevel >= 4 ? 1.0 : 0.96;
   const bodyBaseCcRough = careerUpgradeLevel >= 4 ? 0.042 : 0.052;
-  const bodyMat = new THREE.MeshPhysicalMaterial({
+  const bodyMat = makeTieredMaterial(carTier, {
     color: new THREE.Color(primaryHex),
     map: sharedPaintDetails.map,
     normalMap: sharedPaintDetails.normalMap,
@@ -5422,7 +5480,7 @@ export function buildCar3D(
     clearcoatEnabled: activeCarVisualProfile.carClearcoat,
   };
 
-  const secMat = new THREE.MeshPhysicalMaterial({
+  const secMat = makeTieredMaterial(carTier, {
     color: new THREE.Color(secondaryHex),
     map: sharedPaintDetails.map,
     normalMap: sharedPaintDetails.normalMap,
@@ -5449,7 +5507,7 @@ export function buildCar3D(
     clearcoatEnabled: activeCarVisualProfile.carClearcoat,
   };
 
-  const wingMat = new THREE.MeshPhysicalMaterial({
+  const wingMat = makeTieredMaterial(carTier, {
     color: new THREE.Color(wingHex),
     map: sharedPaintDetails.map,
     normalMap: sharedPaintDetails.normalMap,
@@ -5473,9 +5531,9 @@ export function buildCar3D(
     clearcoatEnabled: activeCarVisualProfile.carClearcoat,
   };
 
-  const bodyMaterials = [bodyMat, secMat, wingMat];
+  const bodyMaterials: TieredSurfaceMat[] = [bodyMat, secMat, wingMat];
 
-  const carbonMat = new THREE.MeshPhysicalMaterial({
+  const carbonMat = makeTieredMaterial(carTier, {
     map: sharedCarbonDetails.map,
     normalMap: sharedCarbonDetails.normalMap,
     normalScale: new THREE.Vector2(0.60, 0.60),
@@ -5497,7 +5555,7 @@ export function buildCar3D(
     carMaterialRole: 'carbon',
   };
 
-  const darkTrimMat = new THREE.MeshStandardMaterial({
+  const darkTrimMat = makeTieredMaterial(auxTier, {
     color: '#0f172a',
     roughness: 0.68,
     metalness: 0.14,
@@ -5508,7 +5566,7 @@ export function buildCar3D(
     side: THREE.DoubleSide,
   });
 
-  const chromeMat = new THREE.MeshStandardMaterial({
+  const chromeMat = makeTieredMaterial(auxTier, {
     color: '#cbd5e1',
     roughness: 0.24,
     metalness: 0.80,
@@ -5519,7 +5577,7 @@ export function buildCar3D(
     side: THREE.DoubleSide,
   });
 
-  const titaniumMat = new THREE.MeshStandardMaterial({
+  const titaniumMat = makeTieredMaterial(auxTier, {
     color: '#94a3b8',
     roughness: 0.30,
     metalness: 0.76,
@@ -5530,7 +5588,7 @@ export function buildCar3D(
     side: THREE.DoubleSide,
   });
 
-  const goldMat = new THREE.MeshPhysicalMaterial({
+  const goldMat = makeTieredMaterial(carTier, {
     color: '#d99b16',
     roughness: 0.26,
     metalness: 0.76,
@@ -5543,7 +5601,7 @@ export function buildCar3D(
     side: THREE.DoubleSide,
   });
 
-  const tireMatFront = new THREE.MeshStandardMaterial({
+  const tireMatFront = makeTieredMaterial(auxTier, {
     map: sharedTireTextures.map,
     bumpMap: sharedTireTextures.bumpMap,
     bumpScale: 0.036,
@@ -5553,21 +5611,21 @@ export function buildCar3D(
   });
   const tireMatRear = tireMatFront.clone();
 
-  const rimMat = new THREE.MeshStandardMaterial({
+  const rimMat = makeTieredMaterial(auxTier, {
     color: new THREE.Color(rimHex),
     roughness: 0.26,
     metalness: 0.74,
     envMapIntensity: 0.72,
   });
 
-  const brakeMat = new THREE.MeshStandardMaterial({
+  const brakeMat = makeTieredMaterial(auxTier, {
     color: new THREE.Color('#450a0a'),
     emissive: new THREE.Color('#991b1b'),
     emissiveIntensity: 0.16,
     roughness: 0.22,
     metalness: 0.10,
   });
-  const headlightMat = new THREE.MeshStandardMaterial({
+  const headlightMat = makeTieredMaterial(auxTier, {
     color: new THREE.Color('#fef9c3'),
     emissive: new THREE.Color('#fff7cc'),
     emissiveIntensity: 2.35,
@@ -5855,7 +5913,7 @@ export function buildCar3D(
 
     // Sculpted roof & smoked polycarbonate cabin greenhouse (clear visibility for cockpit cam + driver)
     const roofPeak = isSupercar ? 1.12 : isTouring ? 1.28 : 1.19;
-    const canopyMat = new THREE.MeshPhysicalMaterial({
+    const canopyMat = makeTieredMaterial(carTier, {
       color: '#0f172a',
       metalness: 0.10,
       roughness: 0.10,
@@ -6174,8 +6232,8 @@ export function buildCar3D(
     chassisGroup.add(roofSnorkel, protoFin);
 
     // Sculpted front/rear wheel-pod fenders + undercut sidepods (with integrated sponsor livery) + louver vents
-    let podMidMatL: THREE.MeshPhysicalMaterial | null = null;
-    let podMidMatR: THREE.MeshPhysicalMaterial | null = null;
+    let podMidMatL: TieredSurfaceMat | null = null;
+    let podMidMatR: TieredSurfaceMat | null = null;
     if (sponsorLabel) {
       const spBg = new THREE.Color(secondaryHex);
       const spLum = 0.299 * spBg.r + 0.587 * spBg.g + 0.114 * spBg.b;
@@ -6217,7 +6275,7 @@ export function buildCar3D(
     // Smoked LMP teardrop canopy + center windshield wiper strut
     const lmpCanopy = new THREE.Mesh(
       new THREE.SphereGeometry(0.5, 22, 16, 0, Math.PI * 2, 0, Math.PI * 0.58),
-      new THREE.MeshPhysicalMaterial({
+      makeTieredMaterial(carTier, {
         color: '#090d16',
         metalness: 0.10,
         roughness: 0.10,
@@ -7874,7 +7932,7 @@ export function buildCar3D(
         -Math.PI * 0.34,
         Math.PI * 0.68
       ),
-      new THREE.MeshPhysicalMaterial({
+      makeTieredMaterial(carTier, {
         color: isModern ? '#0f172a' : '#e2e8f0',
         transparent: true,
         opacity: isModern ? 0.42 : 0.28,
@@ -8292,7 +8350,7 @@ export function buildCar3D(
       ? createCustomHelmetTexture(customDriver)
       : quickHelmetTex;
     const helmetMat = customHelmetTex
-      ? new THREE.MeshPhysicalMaterial({
+      ? makeTieredMaterial(carTier, {
           map: customHelmetTex,
           roughness: 0.24,
           metalness: 0.14,
@@ -8301,7 +8359,7 @@ export function buildCar3D(
           envMapIntensity: 0.72,
         })
       : character.helmetStripes
-      ? new THREE.MeshPhysicalMaterial({
+      ? makeTieredMaterial(carTier, {
           map: sharedSennaHelmetTex,
           roughness: 0.24,
           metalness: 0.14,
@@ -8309,7 +8367,7 @@ export function buildCar3D(
           clearcoatRoughness: 0.1,
           envMapIntensity: 0.72,
         })
-      : new THREE.MeshPhysicalMaterial({
+      : makeTieredMaterial(carTier, {
           color: new THREE.Color(resolvedHelmetBase),
           roughness: 0.26,
           metalness: 0.16,
@@ -8594,15 +8652,12 @@ export function buildCar3D(
       headGroup.position.set(0, 0.055, 0);
 
       const skinColorHex = customDriver?.skinTone || '#e2a67d';
-      const skinMat = new THREE.MeshPhysicalMaterial({
+      const skinMat = makeTieredMaterial(auxTier, {
         color: skinColorHex,
         roughness: 0.62,
         normalMap: sharedSkinDetails.normalMap,
         normalScale: new THREE.Vector2(0.28, 0.28),
         roughnessMap: sharedSkinDetails.roughnessMap,
-        sheen: 0.22,
-        sheenRoughness: 0.72,
-        sheenColor: new THREE.Color(skinColorHex).lerp(new THREE.Color('#fff1e6'), 0.28),
         envMapIntensity: 0.42,
       });
       const skinShadowMat = new THREE.MeshStandardMaterial({
@@ -8711,6 +8766,7 @@ export function buildCar3D(
         scale: 1.045,
         includeInteriorPads: true,
         lodTier: 'high',
+        materialTier: carTier,
       });
       const cockpitHelmetMed = buildDetailedHelmetAssembly({
         shellMaterial: helmetMat,
@@ -8721,6 +8777,7 @@ export function buildCar3D(
         scale: 1.045,
         includeInteriorPads: false,
         lodTier: 'medium',
+        materialTier: carTier,
       });
       const cockpitHelmetLow = buildDetailedHelmetAssembly({
         shellMaterial: helmetMat,
@@ -8731,6 +8788,7 @@ export function buildCar3D(
         scale: 1.045,
         includeInteriorPads: false,
         lodTier: 'low',
+        materialTier: carTier,
       });
 
       if (character.helmetStripes && !customDriver && !hasQuickHelmetOverride) {
@@ -8865,6 +8923,7 @@ export function buildCar3D(
         visorBrowColor: resolvedHelmetAcc,
         scale: 1.045,
         lodTier: 'low',
+        materialTier: carTier,
       });
       visorPivot = fallbackHelmet.visorPivot;
       visorPivot.name = 'visorPivot';
@@ -9308,6 +9367,7 @@ export function updateCarLOD(
     const wantNoClearcoat = distToCamera > 36;
     for (let i = 0; i < components.bodyMaterials.length; i++) {
       const bm = components.bodyMaterials[i];
+      if (!(bm instanceof THREE.MeshPhysicalMaterial)) continue;
       if (bm.userData?.clearcoatEnabled === false) continue;
       if (Boolean(bm.userData._lodNoClearcoat) === wantNoClearcoat) continue;
       bm.userData._lodNoClearcoat = wantNoClearcoat;
@@ -9405,7 +9465,7 @@ export function updateCarVisuals(
       const wVal = idx < 2 ? frontWear : rearWear;
       const wearRatio = Math.max(0.05, Math.min(1, wVal / 100));
       const wearQ = Math.round(wearRatio * 50);
-      const mat = tire.material as THREE.MeshStandardMaterial;
+      const mat = tire.material as THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
       if (mat.userData._lastWearQ === wearQ) continue;
       mat.userData._lastWearQ = wearQ;
       const wornFactor = 1 - wearRatio;
@@ -9415,7 +9475,9 @@ export function updateCarVisuals(
         Math.min(1, shade + wornFactor * 0.04),
         shade
       );
-      mat.roughness = 0.84 + wornFactor * 0.15;
+      if ('roughness' in mat && typeof mat.roughness === 'number') {
+        mat.roughness = 0.84 + wornFactor * 0.15;
+      }
     }
   }
 
@@ -9458,6 +9520,7 @@ export function updateCarVisuals(
     const clearcoatVal = Math.max(0.18, 1.0 - wearOpacityQ * 0.92);
     for (let i = 0; i < components.bodyMaterials.length; i++) {
       const bm = components.bodyMaterials[i];
+      if (!(bm instanceof THREE.MeshPhysicalMaterial)) continue;
       const nextCc =
         bm.userData?.clearcoatEnabled === false
           ? 0
@@ -10724,12 +10787,10 @@ function createAnatomicalEyeUnit(
 ): { group: THREE.Group; browMesh: THREE.Mesh; eyelidBlink: THREE.Group } {
   const group = new THREE.Group();
 
-  const scleraMat = new THREE.MeshPhysicalMaterial({
+  const scleraMat = new THREE.MeshStandardMaterial({
     color: '#f3f0ec',
     roughness: 0.14,
     metalness: 0.0,
-    clearcoat: 0.92,
-    clearcoatRoughness: 0.04,
     envMapIntensity: 0.85,
   });
   const irisMat = new THREE.MeshStandardMaterial({
@@ -10738,16 +10799,14 @@ function createAnatomicalEyeUnit(
     metalness: 0.04,
     envMapIntensity: 0.65,
   });
-  const corneaMat = new THREE.MeshPhysicalMaterial({
+  const corneaMat = new THREE.MeshStandardMaterial({
     color: '#ffffff',
-    roughness: 0.02,
-    metalness: 0.0,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.02,
+    roughness: 0.05,
+    metalness: 0.08,
     transparent: true,
     opacity: 0.22,
     depthWrite: false,
-    envMapIntensity: 1.2,
+    envMapIntensity: 1.1,
   });
   const catchlightMat = new THREE.MeshStandardMaterial({
     color: '#ffffff',
@@ -11307,16 +11366,13 @@ export function buildRealisticHumanHead(opts: {
       ? opts.eyeColor
       : HEAD_EYE_COLORS[hashHeadSeed(seedVal, 71) % HEAD_EYE_COLORS.length];
 
-  const skinMat = new THREE.MeshPhysicalMaterial({
+  const skinMat = new THREE.MeshStandardMaterial({
     color: skinColorHex,
     roughness: 0.58,
     metalness: 0.0,
     normalMap: sharedSkinDetails.normalMap,
     normalScale: new THREE.Vector2(0.24, 0.24),
     roughnessMap: sharedSkinDetails.roughnessMap,
-    sheen: 0.18,
-    sheenRoughness: 0.74,
-    sheenColor: new THREE.Color(skinColorHex).lerp(new THREE.Color('#fff1e6'), 0.24),
     envMapIntensity: 0.40,
   });
   skinMat.name = 'skinMat';
@@ -11330,17 +11386,14 @@ export function buildRealisticHumanHead(opts: {
   faceSkinMat.name = 'faceSkinMat';
   faceSkinMat.vertexColors = true;
 
-  // Hair uses a completely separate PBR material (fiber normal/roughness & anisotropic-like sheen)
-  const hairMat = new THREE.MeshPhysicalMaterial({
+  // Hair uses a separate PBR material (fiber normal/roughness)
+  const hairMat = new THREE.MeshStandardMaterial({
     color: hairColorHex,
     roughness: 0.66,
     metalness: 0.04,
     normalMap: sharedHairDetails.normalMap,
     normalScale: new THREE.Vector2(0.76, 0.76),
     roughnessMap: sharedHairDetails.roughnessMap,
-    sheen: 0.48,
-    sheenRoughness: 0.46,
-    sheenColor: new THREE.Color(hairColorHex).lerp(new THREE.Color('#f8fafc'), 0.40),
     envMapIntensity: 0.52,
   });
   hairMat.name = 'hairMat';
@@ -12148,15 +12201,12 @@ export function buildWalkingCharacter3D(options: {
   const soleMat = new THREE.MeshStandardMaterial({ color: '#090d16', roughness: 0.85 });
   const skinToneHex = options.skinTone || cd?.skinTone || '#dfa378';
   const skinForearmMat = isMechanicWorkwear
-    ? new THREE.MeshPhysicalMaterial({
+    ? new THREE.MeshStandardMaterial({
         color: skinToneHex,
         roughness: 0.58,
         normalMap: sharedSkinDetails.normalMap,
         normalScale: new THREE.Vector2(0.24, 0.24),
         roughnessMap: sharedSkinDetails.roughnessMap,
-        sheen: 0.16,
-        sheenRoughness: 0.74,
-        sheenColor: new THREE.Color(skinToneHex).lerp(new THREE.Color('#fff1e6'), 0.24),
       })
     : suitMat;
   const gloveMat = new THREE.MeshStandardMaterial({
@@ -12534,27 +12584,21 @@ export function buildWalkingCharacter3D(options: {
       headGroup.add(innerHead);
 
       const hMat = options.isSenna
-        ? new THREE.MeshPhysicalMaterial({
+        ? new THREE.MeshStandardMaterial({
             map: sharedSennaHelmetTex,
-            clearcoat: 0.78,
-            clearcoatRoughness: 0.1,
             roughness: 0.24,
-            metalness: 0.14,
+            metalness: 0.18,
           })
         : cd
-        ? new THREE.MeshPhysicalMaterial({
+        ? new THREE.MeshStandardMaterial({
             map: createCustomHelmetTexture(cd),
-            clearcoat: 0.78,
-            clearcoatRoughness: 0.1,
             roughness: 0.24,
-            metalness: 0.14,
+            metalness: 0.18,
           })
-        : new THREE.MeshPhysicalMaterial({
+        : new THREE.MeshStandardMaterial({
             color: options.helmetColor || '#ffffff',
-            clearcoat: 0.74,
-            clearcoatRoughness: 0.12,
             roughness: 0.26,
-            metalness: 0.14,
+            metalness: 0.16,
           });
       const visorStyle = getVisorMaterialColor(cd?.helmet.visorTint || 'smoke');
       const helmetBaseOpts = {
@@ -13076,12 +13120,10 @@ export function buildDriverShowcase3D(
       if (ht?.medium) medObjs.push(ht.medium);
       if (ht?.low) lowObjs.push(ht.low);
 
-      const hMat = new THREE.MeshPhysicalMaterial({
+      const hMat = new THREE.MeshStandardMaterial({
         map: createCustomHelmetTexture(driver),
-        clearcoat: 0.78,
-        clearcoatRoughness: 0.09,
         roughness: 0.22,
-        metalness: 0.14,
+        metalness: 0.18,
         envMapIntensity: 0.72,
       });
       const visorStyle = getVisorMaterialColor(driver.helmet.visorTint);
@@ -13219,12 +13261,10 @@ export function buildCreatorF1CockpitPod(driver: CustomDriverProfile): THREE.Gro
     roughness: 0.42,
     metalness: 0.22,
   });
-  const bodyMat = new THREE.MeshPhysicalMaterial({
+  const bodyMat = new THREE.MeshStandardMaterial({
     color: driver.suit.primaryColor || '#dc2626',
     roughness: 0.24,
-    metalness: 0.15,
-    clearcoat: 0.82,
-    clearcoatRoughness: 0.1,
+    metalness: 0.18,
   });
   const accentMat = new THREE.MeshStandardMaterial({
     color: driver.suit.secondaryColor || '#f8fafc',
@@ -13525,12 +13565,12 @@ export function buildPitCrewRig(
     roughness: 0.38,
     metalness: 0.42,
   });
-  const gogglesMat = new THREE.MeshPhysicalMaterial({
+  const gogglesMat = new THREE.MeshStandardMaterial({
     color: '#e0f2fe',
     transparent: true,
     opacity: 0.56,
     roughness: 0.08,
-    clearcoat: 0.85,
+    metalness: 0.15,
   });
 
   const crewVariants: {
@@ -13934,15 +13974,12 @@ export function buildPitCrewRig(
       roughnessMap: sharedSuitFabricDetails.roughnessMap,
       roughness: 0.68,
     });
-    const skinMat = new THREE.MeshPhysicalMaterial({
+    const skinMat = new THREE.MeshStandardMaterial({
       color: v.skinTone,
       roughness: 0.58,
       normalMap: sharedSkinDetails.normalMap,
       normalScale: new THREE.Vector2(0.24, 0.24),
       roughnessMap: sharedSkinDetails.roughnessMap,
-      sheen: 0.16,
-      sheenRoughness: 0.74,
-      sheenColor: new THREE.Color(v.skinTone).lerp(new THREE.Color('#fff1e6'), 0.24),
     });
     const stripeMat = new THREE.MeshStandardMaterial({
       color: v.stripeColor,

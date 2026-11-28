@@ -26,7 +26,7 @@ export type GameMode = 'quick' | 'championship' | 'legendary' | 'story' | 'my_ca
 
 export type AIDifficulty = 'easy' | 'medium' | 'hard';
 
-export type GraphicsQuality = 'very_low' | 'low' | 'medium' | 'high' | 'ultra' | 'custom';
+export type GraphicsQuality = 'auto' | 'very_low' | 'low' | 'medium' | 'high' | 'ultra' | 'custom';
 
 export type ResolutionPreset = 'auto' | '720p' | '1080p' | '1440p' | '4k';
 
@@ -493,6 +493,7 @@ export interface ReplayFrame {
 }
 
 export type GridSizePreference = 'auto' | 8 | 12 | 16 | 20;
+export type RainDropsSetting = 'off' | 'low' | 'high';
 
 export interface PlayerSettings {
   soundVolume: number;
@@ -507,6 +508,7 @@ export interface PlayerSettings {
   narratorVoiceUri?: string;
   raceEngineerEnabled?: boolean;
   graphicsQuality: GraphicsQuality;
+  fpsLimit?: 30 | 60;
   resolutionPreset?: ResolutionPreset;
   dynamicResolution?: boolean;
   dynamicResolutionMode?: DynamicResolutionMode;
@@ -520,6 +522,7 @@ export interface PlayerSettings {
   pedalBottomOffset: number; // px from bottom (12..96)
   cameraMode: CameraMode;
   cameraSpeedEffects?: boolean;
+  rainDropsOnScreen?: RainDropsSetting;
   storyFilmFilter?: boolean;
   difficulty: AIDifficulty;
   racingLineMode: RacingLineMode;

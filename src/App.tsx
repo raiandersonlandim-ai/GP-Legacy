@@ -42,6 +42,7 @@ import {
   PodiumCeremonyPhase,
   AdvertisingLevel,
   WeatherPreference,
+  RainDropsSetting,
 } from './types/game';
 import {
   CHARACTERS,
@@ -90,6 +91,10 @@ import {
 } from './game/sceneryArchitecture';
 import { ParticleSystem, WeatherMode } from './game/particles';
 import { LensDirtController, LensDirtFrameInput } from './game/lensDirtEffect';
+import {
+  RainDropsOverlayController,
+  RainDropsFrameInput,
+} from './game/rainDropsOverlay';
 import { applyColorGradeMode, createColorGradePass } from './game/colorGradePass';
 import {
   COLOR_GRADE,
@@ -98,7 +103,6 @@ import {
   ResolvedGraphicsProfile,
   STORY_FILM_GRADE,
   detectGpuCapabilities,
-  detectRecommendedGraphicsQuality,
   detectRecommendedGridSize,
   normalizeGraphicsQuality,
   resolveDynamicResolutionConfig,
@@ -219,7 +223,12 @@ import { CreditsModal } from './components/CreditsModal';
 import { GameLogo } from './components/GameLogo';
 import { OpeningCinematicOverlay } from './components/OpeningCinematicOverlay';
 import { DebugPerfOverlay, PerfDiagSnapshot } from './components/DebugPerfOverlay';
-import { getActivePerfFlagLabels } from './utils/perfFlags';
+import {
+  applyPerfVisibilityToObject,
+  getActivePerfFlagLabels,
+  markPerfCategory,
+  PERF_FLAGS,
+} from './utils/perfFlags';
 import { pickRandomRacingTip, RacingTip } from './data/racingTips';
 import {
   GUEST_USER_ID,
@@ -276,11 +285,13 @@ const INITIAL_OPENING_FRAME_STATE: OpeningFrameState = {
   phase: 'rain_pack',
   isFirstPerson: false,
   showRearview: false,
-  wiperPhase: 0,
+  isSennaCloseup: false,
+  showCloseupDof: false,
   fadeAlpha: 0,
   showLogo: false,
   finished: false,
   cameraSpeedKmh: 225,
+  speedRatio: 0.82,
   buffetIntensity: 0,
 };
 
@@ -296,7 +307,8 @@ const DEFAULT_SETTINGS: PlayerSettings = {
   narratorMuted: readNarratorMutedFromStorage() ?? false,
   narratorVoiceUri: readVoicePreferenceFromStorage(),
   raceEngineerEnabled: true,
-  graphicsQuality: 'high',
+  graphicsQuality: 'auto',
+  fpsLimit: 60,
   resolutionPreset: 'auto',
   dynamicResolution: true,
   dynamicResolutionMode: 'balanced',
@@ -310,6 +322,7 @@ const DEFAULT_SETTINGS: PlayerSettings = {
   pedalBottomOffset: 22,
   cameraMode: 'chase',
   cameraSpeedEffects: true,
+  rainDropsOnScreen: readRainDropsFromStorage() ?? 'high',
   storyFilmFilter: true,
   difficulty: 'medium',
   racingLineMode: 'visual',
@@ -382,6 +395,26 @@ function writeAdvertisingLevelToStorage(level: AdvertisingLevel): void {
   }
 }
 
+const RAIN_DROPS_STORAGE_KEY = 'nitro_rain_drops_on_screen';
+
+function readRainDropsFromStorage(): RainDropsSetting | null {
+  try {
+    const raw = window.localStorage.getItem(RAIN_DROPS_STORAGE_KEY);
+    if (raw === 'off' || raw === 'low' || raw === 'high') return raw;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeRainDropsToStorage(level: RainDropsSetting): void {
+  try {
+    window.localStorage.setItem(RAIN_DROPS_STORAGE_KEY, level);
+  } catch {
+    // Ignore storage quota or private browsing errors
+  }
+}
+
 function hasUnlockAllQueryParam(): boolean {
   try {
     const qs = new URLSearchParams(window.location.search);
@@ -427,6 +460,22 @@ const _lensDirtInputScratch: LensDirtFrameInput = {
   cameraMode: 'chase',
   trackId: '',
   sunGlare: 0,
+};
+const _rainDropsInputScratch: RainDropsFrameInput = {
+  weather: 'clear',
+  rainIntensity: 1.0,
+  setting: 'high',
+  cameraMode: 'chase',
+  gameState: 'menu',
+  isOpeningCinematic: false,
+  pitTestPhase: 'garage_prep',
+  speedRatio: 0,
+  steerInput: 0,
+  inWaterPuddle: false,
+  inSlipstream: false,
+  qualityKey: 'high',
+  isMobile: false,
+  fps: 60,
 };
 const _storyWarmGold = new THREE.Color('#ffd9a0');
 const _storyAmberRim = new THREE.Color('#ffcf86');
@@ -836,16 +885,23 @@ export default function App() {
   const perfStatsRef = useRef<{
     frames: number;
     totalMs: number;
+    lowFpsStartMs: number;
+    highFpsStartMs: number;
     lastAdjustMs: number;
     warmupUntilMs: number;
     lastState: string;
   }>({
     frames: 0,
     totalMs: 0,
+    lowFpsStartMs: 0,
+    highFpsStartMs: 0,
     lastAdjustMs: 0,
     warmupUntilMs: 0,
     lastState: '',
   });
+  const lastFrameRenderScheduleMsRef = useRef<number>(0);
+  const shadowFrameCounterRef = useRef<number>(0);
+  const hudCommitMsRef = useRef<number>(0);
   const metricsWindowRef = useRef<{ frames: number; lastUpdateMs: number; fps: number }>({
     frames: 0,
     lastUpdateMs: performance.now(),
@@ -862,6 +918,8 @@ export default function App() {
   const openingCinematicRef = useRef<OpeningCinematicWorld | null>(null);
   const openingRearCamRef = useRef<THREE.PerspectiveCamera | null>(null);
   const openingShowRearviewRef = useRef<boolean>(false);
+  const openingIsFirstPersonRef = useRef<boolean>(false);
+  const openingSpeedRatioRef = useRef<number>(0.82);
   const openingHudLastPushMsRef = useRef<number>(0);
   const openingHudLastPhaseKeyRef = useRef<string>('');
   const [showOpeningCinematic, setShowOpeningCinematic] = useState<boolean>(() => {
@@ -1040,11 +1098,12 @@ export default function App() {
   const speedLinesCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const speedLinesCtxRef = useRef<CanvasRenderingContext2D | null>(null);
   const speedLinesDrawnRef = useRef<boolean>(false);
+  const rainDropsCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rainDropsCtrlRef = useRef<RainDropsOverlayController | null>(null);
   const [debugPerfEnabled, setDebugPerfEnabled] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     try {
-      const qs = new URLSearchParams(window.location.search);
-      return qs.get('debugPerf') === '1' || window.localStorage.getItem('nitro_debug_perf') === '1';
+      return PERF_FLAGS.debug || window.localStorage.getItem('nitro_debug_perf') === '1';
     } catch {
       return false;
     }
@@ -1097,7 +1156,8 @@ export default function App() {
         incomingSettings.narratorVoiceUri && incomingSettings.narratorVoiceUri !== 'recorded_audio'
           ? incomingSettings.narratorVoiceUri
           : readVoicePreferenceFromStorage(),
-      graphicsQuality: normalizeGraphicsQuality(incomingSettings.graphicsQuality, 'medium'),
+      graphicsQuality: normalizeGraphicsQuality(incomingSettings.graphicsQuality, 'auto'),
+      fpsLimit: incomingSettings.fpsLimit === 30 ? 30 : 60,
       dynamicResolutionMode: dynMode,
       dynamicResolution: dynMode !== 'off',
       customGraphics: {
@@ -1110,6 +1170,12 @@ export default function App() {
         incomingSettings.advertisingLevel === 'high'
           ? incomingSettings.advertisingLevel
           : readAdvertisingLevelFromStorage() ?? 'high',
+      rainDropsOnScreen:
+        incomingSettings.rainDropsOnScreen === 'off' ||
+        incomingSettings.rainDropsOnScreen === 'low' ||
+        incomingSettings.rainDropsOnScreen === 'high'
+          ? incomingSettings.rainDropsOnScreen
+          : readRainDropsFromStorage() ?? 'high',
     };
     if (!CAMERA_MODES.includes(mergedSettings.cameraMode)) {
       mergedSettings.cameraMode = 'chase';
@@ -1546,6 +1612,9 @@ export default function App() {
     if (newSettings.advertisingLevel !== undefined) {
       writeAdvertisingLevelToStorage(newSettings.advertisingLevel);
     }
+    if (newSettings.rainDropsOnScreen !== undefined) {
+      writeRainDropsToStorage(newSettings.rainDropsOnScreen);
+    }
     setSettings((prev) => {
       const next = { ...prev, ...newSettings };
       if (newSettings.dynamicResolutionMode !== undefined && newSettings.dynamicResolution === undefined) {
@@ -1673,8 +1742,12 @@ export default function App() {
 
       const storyFilmActive =
         gameModeRef.current === 'story' && settingsRef.current.storyFilmFilter !== false;
+      const isMobileOrTablet = caps.isMobile || caps.isTablet;
       const useComposer =
-        !caps.isSoftwareGl && (profile.bloom || profile.ssao || storyFilmActive);
+        !PERF_FLAGS.noPost &&
+        !caps.isSoftwareGl &&
+        !isMobileOrTablet &&
+        (profile.bloom || profile.ssao || storyFilmActive);
       if (!useComposer) {
         if (ssaoPassRef.current) {
           ssaoPassRef.current.dispose();
@@ -2148,11 +2221,6 @@ export default function App() {
             : isSunsetMode
             ? 0.54 * profile.envIntensity
             : 0.38 * profile.envIntensity;
-          if (mat instanceof THREE.MeshPhysicalMaterial) {
-            const enableWetCoat = profile.useWetClearcoat && isWetSurface;
-            mat.clearcoat = enableWetCoat ? (isRainMode ? 0.62 : 0.34) : 0;
-            mat.clearcoatRoughness = isRainMode ? 0.12 : 0.24;
-          }
           mat.needsUpdate = true;
         }
       });
@@ -2176,7 +2244,7 @@ export default function App() {
       );
       const ground = scene.getObjectByName('world_ground') as THREE.Mesh;
       if (ground) {
-        if (hasTerrainRelief) {
+        if (hasTerrainRelief || PERF_FLAGS.noTerrain) {
           // Sculpted 3D track_terrain_relief covers the entire circuit; keeping the flat -6m plane visible slices through depressed sections like Interlagos.
           ground.visible = false;
         } else {
@@ -2444,14 +2512,6 @@ export default function App() {
     const gpuCaps = detectGpuCapabilities(renderer, isSoftwareGl);
     gpuCapsRef.current = gpuCaps;
     setRecommendedGridSize(detectRecommendedGridSize(gpuCaps));
-    if (!currentUserRef.current && !hydratedUserIdRef.current) {
-      const recommendedQuality = detectRecommendedGraphicsQuality(gpuCaps);
-      if (recommendedQuality !== settingsRef.current.graphicsQuality) {
-        const adapted = { ...settingsRef.current, graphicsQuality: recommendedQuality };
-        settingsRef.current = adapted;
-        setSettings(adapted);
-      }
-    }
     const initialProfile = resolveGraphicsProfile(settingsRef.current, gpuCaps);
     activeProfileRef.current = initialProfile;
     prevTrackBuildSigRef.current = getTrackBuildSignature(initialProfile);
@@ -2462,6 +2522,10 @@ export default function App() {
       carClearcoat: initialProfile.carClearcoat,
       satinCarbon: initialProfile.satinCarbon,
       contactShadow: initialProfile.contactShadow,
+      carMaterialTier:
+        gpuCaps.isMobile || gpuCaps.isTablet || gpuCaps.isSoftwareGl
+          ? 'lambert'
+          : 'physical',
     });
 
     const initialPlan = resolveTargetResolution(
@@ -2479,6 +2543,8 @@ export default function App() {
     renderer.setPixelRatio(initialPlan.appliedDpr);
     renderer.shadowMap.enabled = initialProfile.enableShadows;
     renderer.shadowMap.type = initialProfile.shadowType;
+    renderer.shadowMap.autoUpdate = false;
+    renderer.shadowMap.needsUpdate = initialProfile.enableShadows;
     renderer.setSize(width, height, false);
 
     const handleContextLost = (ev: Event) => {
@@ -2554,6 +2620,7 @@ export default function App() {
     ground.rotation.x = -Math.PI / 2;
     ground.position.y = -6.0;
     ground.receiveShadow = initialProfile.enableShadows;
+    markPerfCategory(ground, 'terrain');
     scene.add(ground);
 
     camera.far = initialProfile.cameraFar;
@@ -2763,6 +2830,10 @@ export default function App() {
         lensDirtRef.current.dispose();
         lensDirtRef.current = null;
       }
+      if (rainDropsCtrlRef.current) {
+        rainDropsCtrlRef.current.reset();
+        rainDropsCtrlRef.current = null;
+      }
       if (ssaoPassRef.current) {
         ssaoPassRef.current.dispose();
         ssaoPassRef.current = null;
@@ -2812,6 +2883,7 @@ export default function App() {
 
     renderer.shadowMap.enabled = profile.enableShadows;
     renderer.shadowMap.type = profile.shadowType;
+    renderer.shadowMap.autoUpdate = false;
     dirLight.castShadow = profile.enableShadows;
     dirLight.shadow.radius = profile.shadowRadius;
     dirLight.shadow.camera.left = -profile.shadowFrustumHalf;
@@ -2828,7 +2900,7 @@ export default function App() {
         dirLight.shadow.map = null;
       }
     }
-    if (shadowChanged) {
+    if (shadowChanged && profile.enableShadows) {
       renderer.shadowMap.needsUpdate = true;
     }
 
@@ -2850,6 +2922,10 @@ export default function App() {
       carClearcoat: profile.carClearcoat,
       satinCarbon: profile.satinCarbon,
       contactShadow: profile.contactShadow,
+      carMaterialTier:
+        caps.isMobile || caps.isTablet || caps.isSoftwareGl
+          ? ('lambert' as const)
+          : ('physical' as const),
     };
     setCarBuilderVisualProfile(carVisualOpts);
     applyCarVisualProfileToObject(scene, carVisualOpts);
@@ -2869,6 +2945,8 @@ export default function App() {
       dynResScaleRef.current = 1.0;
       perfStatsRef.current.frames = 0;
       perfStatsRef.current.totalMs = 0;
+      perfStatsRef.current.lowFpsStartMs = 0;
+      perfStatsRef.current.highFpsStartMs = 0;
       perfStatsRef.current.warmupUntilMs = performance.now() + 1200;
     } else if (dynResScaleRef.current < dynCfg.floor) {
       dynResScaleRef.current = dynCfg.floor;
@@ -2885,6 +2963,7 @@ export default function App() {
         allowFogMist: profile.particleFogMist,
         simpleOnly: profile.particleSimpleOnly,
       });
+      particleSystemRef.current.group.visible = !PERF_FLAGS.noParticles;
     }
 
     const inShowroom =
@@ -3431,13 +3510,14 @@ export default function App() {
       scene.add(trackData.finishLineMesh);
       scene.add(trackData.racingLineMesh);
       scene.add(trackData.sceneryGroup);
+      applyPerfVisibilityToObject(scene);
 
       const hasTerrainRelief = Boolean(
         trackData.sceneryGroup.getObjectByName('track_terrain_relief')
       );
       const ground = scene.getObjectByName('world_ground') as THREE.Mesh;
       if (ground) {
-        if (hasTerrainRelief) {
+        if (hasTerrainRelief || PERF_FLAGS.noTerrain) {
           ground.visible = false;
         } else {
           ground.visible = true;
@@ -3465,6 +3545,7 @@ export default function App() {
       }
       particles.setRainIntensity(theme.id === 'donington' ? 1.55 : 1.0);
       particles.initWeather(finalWeather);
+      particles.group.visible = !PERF_FLAGS.noParticles;
       particleSystemRef.current = particles;
       scene.add(particles.group);
 
@@ -3527,10 +3608,15 @@ export default function App() {
       };
       physicsEngineRef.current = physics;
       if (profile) {
+        const caps = gpuCapsRef.current;
         applyCarVisualProfileToObject(scene, {
           carClearcoat: profile.carClearcoat,
           satinCarbon: profile.satinCarbon,
           contactShadow: profile.contactShadow,
+          carMaterialTier:
+            caps && (caps.isMobile || caps.isTablet || caps.isSoftwareGl)
+              ? 'lambert'
+              : 'physical',
         });
       }
     },
@@ -4308,6 +4394,7 @@ export default function App() {
       openingCinematicRef.current = null;
     }
     openingShowRearviewRef.current = false;
+    openingIsFirstPersonRef.current = false;
     lastMenuGarageSigRef.current = '';
     setShowOpeningCinematic(false);
   }, []);
@@ -4326,10 +4413,17 @@ export default function App() {
         openingRearCamRef.current = new THREE.PerspectiveCamera(46, 2.94, 0.2, 420);
       }
       openingShowRearviewRef.current = false;
+      openingIsFirstPersonRef.current = false;
+      openingSpeedRatioRef.current = 0.82;
       openingHudLastPhaseKeyRef.current = '';
       openingHudLastPushMsRef.current = 0;
+      const prof = activeProfileRef.current;
+      const isHighProfile = prof
+        ? !prof.isMobile && (prof.qualityKey === 'high' || prof.qualityKey === 'ultra')
+        : !isMobileDevice;
       const world = buildOpeningCinematicWorld(scene, renderer, {
         isMobile: isMobileDevice,
+        isHighProfile,
       });
       openingCinematicRef.current = world;
     } catch {
@@ -4346,6 +4440,7 @@ export default function App() {
         openingCinematicRef.current = null;
       }
       openingShowRearviewRef.current = false;
+      openingIsFirstPersonRef.current = false;
     };
   }, [showOpeningCinematic, isMobileDevice, clearWorldScenes, finishOpeningCinematic]);
 
@@ -5140,7 +5235,14 @@ export default function App() {
         setGameState('pit_test');
         soundManager.startMusic(trackIdForMusic);
         soundManager.playPitStopService();
-        raceNarrator.prewarmRaceAudio();
+        if (gameModeRef.current === 'story') {
+          const storyChap = STORY_CHAPTERS[activeStoryChapterIndexRef.current];
+          if (storyChap) {
+            raceNarrator.prewarmStoryChapter(storyChap.id);
+          }
+        } else {
+          raceNarrator.prewarmRaceAudio();
+        }
         const recSpec = TYRE_COMPOUNDS[initialCompound];
         raceNarrator.speak(
           'grid_intro',
@@ -5156,10 +5258,14 @@ export default function App() {
           pitTestStageRef.current.dispose();
           pitTestStageRef.current = null;
         }
-        startRacePresentation(trackIdForMusic, storyCommentary);
+        if (gameModeRef.current === 'story') {
+          startRaceCountdown(trackIdForMusic);
+        } else {
+          startRacePresentation(trackIdForMusic, storyCommentary);
+        }
       }
     },
-    [clearPitGridFadeTimers, startRacePresentation]
+    [clearPitGridFadeTimers, startRaceCountdown, startRacePresentation]
   );
 
   const handleSelectPitTestCompound = useCallback((compound: TireCompound) => {
@@ -5410,15 +5516,30 @@ export default function App() {
     }
 
     const tick = (now: number) => {
+      const isPlayingOpening = showOpeningCinematicRef.current;
+      const isBehindAuthScreen =
+        (!authCheckedRef.current || !currentUserRef.current) && !isPlayingOpening;
+      const targetFpsLimit = settingsRef.current.fpsLimit === 30 ? 30 : 60;
+      const minFrameIntervalMs = targetFpsLimit === 30 ? 1000 / 30 - 2.0 : 1000 / 60 - 2.0;
+      const shouldThrottleFrame =
+        !isBehindAuthScreen &&
+        !isSoftwareGlRef.current &&
+        lastFrameRenderScheduleMsRef.current > 0 &&
+        now - lastFrameRenderScheduleMsRef.current < minFrameIntervalMs;
+      if (shouldThrottleFrame) {
+        if (!cancelled) {
+          animId = requestAnimationFrame(tick);
+        }
+        return;
+      }
+      lastFrameRenderScheduleMsRef.current = now;
+
       const tickStartPerfMs = performance.now();
       let framePhysicsMs = 0;
       let frameParticlesMs = 0;
       let frameAtmosphereMs = 0;
       let frameHudSyncMs = 0;
       let frameRenderMs = 0;
-      const isPlayingOpening = showOpeningCinematicRef.current;
-      const isBehindAuthScreen =
-        (!authCheckedRef.current || !currentUserRef.current) && !isPlayingOpening;
       try {
       if (isBehindAuthScreen) {
         lastTimeRef.current = now;
@@ -5511,7 +5632,9 @@ export default function App() {
             );
             soundManager.syncOpeningElapsed(frame.elapsedSec);
             openingShowRearviewRef.current = frame.showRearview;
-            const phaseKey = `${frame.phase}|${frame.isFirstPerson ? 1 : 0}|${frame.showRearview ? 1 : 0}|${frame.showLogo ? 1 : 0}`;
+            openingIsFirstPersonRef.current = frame.isFirstPerson;
+            openingSpeedRatioRef.current = frame.speedRatio;
+            const phaseKey = `${frame.phase}|${frame.isFirstPerson ? 1 : 0}|${frame.showRearview ? 1 : 0}|${frame.isSennaCloseup ? 1 : 0}|${frame.showLogo ? 1 : 0}`;
             if (
               phaseKey !== openingHudLastPhaseKeyRef.current ||
               now - openingHudLastPushMsRef.current >= 50 ||
@@ -6279,7 +6402,9 @@ export default function App() {
           itemSystemRef.current?.update(delta);
           const playerPos = physics.carMeshComponents[0].root.position;
           const tPart0 = performance.now();
-          particleSystemRef.current?.update(delta, playerPos, camera);
+          if (!PERF_FLAGS.noParticles) {
+            particleSystemRef.current?.update(delta, playerPos, camera);
+          }
           frameParticlesMs = performance.now() - tPart0;
 
           if (gameMode !== 'story' && now - lastEngineerUpdateRef.current >= 250 && physics.cars[0]) {
@@ -6669,7 +6794,7 @@ export default function App() {
             pCarState.currentLap !== lastHudLapRef.current ||
             pCarState.pitPhase !== lastHudPitPhaseRef.current;
 
-          if (forceHudFlush || now - lastHudSyncRef.current >= 75) {
+          if (!PERF_FLAGS.noHUD && (forceHudFlush || now - lastHudSyncRef.current >= 75)) {
             const tHud0 = performance.now();
             lastHudSyncRef.current = now;
             lastHudLapRef.current = pCarState.currentLap;
@@ -7554,7 +7679,9 @@ export default function App() {
               updateSunShadowTransform(pMesh.position, trackDataRef.current, activeProfileRef.current);
             }
           }
-          particleSystemRef.current?.update(vDelta, pMesh.position, camera);
+          if (!PERF_FLAGS.noParticles) {
+            particleSystemRef.current?.update(vDelta, pMesh.position, camera);
+          }
 
           _camForward.set(0, 0, 1).applyQuaternion(pMesh.quaternion).normalize();
           _camRight.set(1, 0, 0).applyQuaternion(pMesh.quaternion).normalize();
@@ -7685,7 +7812,9 @@ export default function App() {
                 );
               }
             }
-            particleSystemRef.current?.update(delta, podiumCeremonyRef.current.group.position, camera);
+            if (!PERF_FLAGS.noParticles) {
+              particleSystemRef.current?.update(delta, podiumCeremonyRef.current.group.position, camera);
+            }
           } else {
             const winnerIdx = physics.cars.findIndex((c) => c.finishPosition === 1);
             const showcaseComp =
@@ -7707,7 +7836,9 @@ export default function App() {
                 );
               }
             }
-            particleSystemRef.current?.update(delta, showcaseComp.root.position, camera);
+            if (!PERF_FLAGS.noParticles) {
+              particleSystemRef.current?.update(delta, showcaseComp.root.position, camera);
+            }
 
             const orbitAngle = podiumTimeRef.current * 0.45;
             camera.fov = 52;
@@ -7757,7 +7888,9 @@ export default function App() {
             if (activeProfileRef.current) {
               updateSunShadowTransform(pMesh.position, trackDataRef.current, activeProfileRef.current);
             }
-            particleSystemRef.current?.update(delta, pMesh.position, camera);
+            if (!PERF_FLAGS.noParticles) {
+              particleSystemRef.current?.update(delta, pMesh.position, camera);
+            }
 
             _camForward.set(0, 0, 1).applyQuaternion(pMesh.quaternion).normalize();
             if (replayCamMode === 'tv') {
@@ -7888,6 +8021,65 @@ export default function App() {
           _lensDirtInputScratch.sunGlare = sunGlareDirt;
           lensDirtRef.current.update(delta, _lensDirtInputScratch);
         }
+
+        // Update 2D screen raindrops overlay (zero allocation, half-res canvas, zero React setState)
+        if (rainDropsCanvasRef.current) {
+          if (!rainDropsCtrlRef.current) {
+            rainDropsCtrlRef.current = new RainDropsOverlayController();
+          }
+          const phys = physicsEngineRef.current;
+          const trk = trackDataRef.current;
+          const pCar = phys?.cars?.[0];
+          const activeProf = activeProfileRef.current;
+          let rainWeather: WeatherMode =
+            phys?.weatherOverride || trk?.theme.weather || 'clear';
+          let rainInt = particleSystemRef.current?.getRainIntensity() ?? 1.0;
+
+          if (isPlayingOpening) {
+            rainWeather = 'rain';
+            rainInt = 1.35;
+          } else if (gameState === 'story_cinematic') {
+            if (storyCinematicPhase === 'prologue') {
+              rainWeather = 'rain';
+              rainInt = 1.1;
+            } else {
+              const chap = STORY_CHAPTERS[activeStoryChapterIndex];
+              rainWeather = chap?.weather || 'clear';
+              rainInt = rainWeather === 'rain' ? 1.15 : 1.0;
+            }
+          }
+
+          const inp = inputRef.current;
+          const steerVal =
+            typeof inp.steerAxis === 'number'
+              ? inp.steerAxis
+              : inp.right
+              ? 1
+              : inp.left
+              ? -1
+              : 0;
+
+          _rainDropsInputScratch.weather = rainWeather;
+          _rainDropsInputScratch.rainIntensity = rainInt;
+          _rainDropsInputScratch.setting = settingsRef.current.rainDropsOnScreen ?? 'high';
+          _rainDropsInputScratch.cameraMode = settingsRef.current.cameraMode;
+          _rainDropsInputScratch.gameState = gameState;
+          _rainDropsInputScratch.isOpeningCinematic = isPlayingOpening;
+          _rainDropsInputScratch.openingFirstPerson = openingIsFirstPersonRef.current;
+          _rainDropsInputScratch.pitTestPhase = pitTestPhaseRef.current;
+          _rainDropsInputScratch.speedRatio = isPlayingOpening
+            ? openingSpeedRatioRef.current
+            : pCar
+            ? Math.min(1.2, Math.abs(pCar.speed) / Math.max(1, pCar.maxSpeed))
+            : 0;
+          _rainDropsInputScratch.steerInput = steerVal;
+          _rainDropsInputScratch.inWaterPuddle = Boolean(pCar?.onWaterPuddle);
+          _rainDropsInputScratch.inSlipstream = Boolean(pCar?.slipstreamActive);
+          _rainDropsInputScratch.qualityKey = activeProf?.qualityKey ?? 'high';
+          _rainDropsInputScratch.isMobile = Boolean(activeProf?.isMobile || isMobileDevice);
+          _rainDropsInputScratch.fps = metricsWindowRef.current.fps;
+          rainDropsCtrlRef.current.update(delta, rainDropsCanvasRef.current, _rainDropsInputScratch);
+        }
         } catch (simErr) {
           console.error('[sim tick recovered]', simErr);
         }
@@ -7931,6 +8123,12 @@ export default function App() {
         const isContextLost = Boolean(renderer.getContext()?.isContextLost?.());
         if (!isBehindAuthScreen && !isContextLost) {
           scene.overrideMaterial = null;
+          if (renderer.shadowMap.enabled && !isPlayingOpening) {
+            shadowFrameCounterRef.current = (shadowFrameCounterRef.current + 1) & 1;
+            if (shadowFrameCounterRef.current === 0) {
+              renderer.shadowMap.needsUpdate = true;
+            }
+          }
           if (isPlayingOpening) {
             const prevShadows = renderer.shadowMap.enabled;
             renderer.shadowMap.enabled = false;
@@ -8028,7 +8226,8 @@ export default function App() {
         pda.atmosphereMs += frameAtmosphereMs;
         pda.sceneUpdateMs += Math.max(0, frameCpuMs - framePhysicsMs - frameParticlesMs - frameHudSyncMs - frameRenderMs);
         pda.hudSyncMs += frameHudSyncMs;
-        pda.hudReactMs += frameHudSyncMs;
+        pda.hudReactMs += frameHudSyncMs + hudCommitMsRef.current;
+        hudCommitMsRef.current = 0;
         pda.renderMs += frameRenderMs;
         if (now - pda.lastPushMs >= 500) {
           if (debugPerfEnabledRef.current) {
@@ -8109,7 +8308,7 @@ export default function App() {
           pda.lastPushMs = now;
         }
 
-        // Bounded Adaptive Dynamic Resolution monitoring (< 40 FPS trigger) during active 3D gameplay
+        // Bounded Adaptive Dynamic Resolution monitoring (< 40 FPS sustained 2s -> -5%, floor 0.6; > 58 FPS -> slow recovery)
         const dynCfg = resolveDynamicResolutionConfig(settingsRef.current);
         const ps = perfStatsRef.current;
         const isGameplayResManaged =
@@ -8125,6 +8324,8 @@ export default function App() {
           ps.lastState = gameState;
           ps.frames = 0;
           ps.totalMs = 0;
+          ps.lowFpsStartMs = 0;
+          ps.highFpsStartMs = 0;
           ps.warmupUntilMs = now + 1500;
           if (!isGameplayResManaged && dynResScaleRef.current < 1.0) {
             dynResScaleRef.current = 1.0;
@@ -8139,32 +8340,63 @@ export default function App() {
 
         if (
           dynCfg.enabled &&
+          (settingsRef.current.fpsLimit ?? 60) >= 50 &&
           !isSoftwareGlRef.current &&
           isGameplayResManaged &&
           now >= ps.warmupUntilMs
         ) {
           ps.frames += 1;
-          ps.totalMs += Math.min(delta * 1000, 65);
-          if (ps.frames >= 42 && now - ps.lastAdjustMs >= 1600) {
-            const avgMs = ps.totalMs / ps.frames;
+          ps.totalMs += Math.min(delta * 1000, 100);
+          if (now - ps.lastAdjustMs >= 250) {
+            const avgMs = ps.totalMs / Math.max(1, ps.frames);
+            const instFps = 1000 / Math.max(1, avgMs);
             ps.frames = 0;
             ps.totalMs = 0;
             ps.lastAdjustMs = now;
-            let nextScale = dynResScaleRef.current;
-            if (avgMs > dynCfg.triggerMs) {
-              nextScale = Math.max(dynCfg.floor, Number((nextScale - 0.07).toFixed(2)));
-            } else if (avgMs < dynCfg.recoverMs && nextScale < 1.0) {
-              nextScale = Math.min(1.0, Number((nextScale + 0.04).toFixed(2)));
-            }
-            if (nextScale !== dynResScaleRef.current) {
-              dynResScaleRef.current = nextScale;
-              ps.warmupUntilMs = now + 900;
-              const cw = containerRef.current?.clientWidth || window.innerWidth;
-              const ch = containerRef.current?.clientHeight || window.innerHeight;
-              syncRendererResolution(cw, ch, settingsRef.current, nextScale);
-              if (showSettingsRef.current) {
-                pushRenderMetrics();
+
+            if (instFps < 40) {
+              ps.highFpsStartMs = 0;
+              if (ps.lowFpsStartMs === 0) ps.lowFpsStartMs = now;
+              if (now - ps.lowFpsStartMs >= 2000) {
+                const nextScale = Math.max(
+                  dynCfg.floor,
+                  Number((dynResScaleRef.current - 0.05).toFixed(2))
+                );
+                ps.lowFpsStartMs = now;
+                if (nextScale !== dynResScaleRef.current) {
+                  dynResScaleRef.current = nextScale;
+                  ps.warmupUntilMs = now + 700;
+                  const cw = containerRef.current?.clientWidth || window.innerWidth;
+                  const ch = containerRef.current?.clientHeight || window.innerHeight;
+                  syncRendererResolution(cw, ch, settingsRef.current, nextScale);
+                  if (showSettingsRef.current) {
+                    pushRenderMetrics();
+                  }
+                }
               }
+            } else if (instFps > 58 && dynResScaleRef.current < 1.0) {
+              ps.lowFpsStartMs = 0;
+              if (ps.highFpsStartMs === 0) ps.highFpsStartMs = now;
+              if (now - ps.highFpsStartMs >= 2500) {
+                const nextScale = Math.min(
+                  1.0,
+                  Number((dynResScaleRef.current + 0.03).toFixed(2))
+                );
+                ps.highFpsStartMs = now;
+                if (nextScale !== dynResScaleRef.current) {
+                  dynResScaleRef.current = nextScale;
+                  ps.warmupUntilMs = now + 700;
+                  const cw = containerRef.current?.clientWidth || window.innerWidth;
+                  const ch = containerRef.current?.clientHeight || window.innerHeight;
+                  syncRendererResolution(cw, ch, settingsRef.current, nextScale);
+                  if (showSettingsRef.current) {
+                    pushRenderMetrics();
+                  }
+                }
+              }
+            } else {
+              ps.lowFpsStartMs = 0;
+              ps.highFpsStartMs = 0;
             }
           }
         }
@@ -8610,7 +8842,8 @@ export default function App() {
       trackId: chapter.trackId,
       charId: chapter.carId,
       storyChapterOverride: chapter,
-      onLoaded: () => startRacePresentation(chapter.trackId, chapter.historicalCommentary?.[0]),
+      onLoaded: () =>
+        startPitGaragePresentation(chapter.trackId, chapter.historicalCommentary?.[0]),
     });
   };
 
@@ -9837,6 +10070,7 @@ export default function App() {
         (settings.storyFilmFilter ?? true) &&
         (gameState === 'story_cinematic' ||
           gameState === 'paddock_hub' ||
+          gameState === 'pit_test' ||
           gameState === 'intro' ||
           gameState === 'countdown' ||
           gameState === 'racing' ||
@@ -9919,50 +10153,64 @@ export default function App() {
         </>
       )}
 
-      {(gameState === 'racing' ||
-        gameState === 'paused' ||
-        (gameState === 'pit_test' && pitTestPhase !== 'garage_prep')) && (
-        <HUD
-          playerCar={hudPlayerCar}
-          allCars={hudAllCars}
-          track={hudTrack}
-          notification={hudNotification}
-          narratorCaption={narratorCaption}
-          narratorMuted={settings.muted || settings.narratorMuted}
-          onToggleNarratorMute={handleHudToggleNarratorMute}
-          raceFlag={raceFlag}
-          activeChallenge={activeChallenge}
-          activeStoryChapter={activeStoryChapter}
-          totalLaps={
-            gameState === 'pit_test'
-              ? 1
-              : gameMode === 'my_career' && myCareerSave
-              ? activeCareerSession === 'race'
-                ? CAREER_TIERS[myCareerSave.tier].lapsPerRace
-                : 1
-              : activeStoryChapter?.laps || activeChallenge?.laps || selectedLaps
-          }
-          pitTestBar={
-            gameState === 'pit_test' && pitTestPhase !== 'garage_prep'
-              ? {
-                  phase: pitTestPhase,
-                  timeLeft: pitTestTimeLeft,
-                  compoundLabel: TYRE_COMPOUNDS[pitTestCompound].label,
-                  compoundColor: TYRE_COMPOUNDS[pitTestCompound].color,
-                  speedLimitKmh: RACE_START_CONFIG.pitSpeedLimitKmh,
-                  onSkipToGrid: finishPitTestToGrid,
-                }
-              : null
-          }
-          onPause={handleHudPause}
-          onToggleCamera={handleHudToggleCamera}
-          onRespawn={handleHudRespawn}
-          onSelectPitCompound={handleHudSelectPitCompound}
-          onRequestPitStop={handleHudRequestPitStop}
-          onRequestEngineerRadio={handleHudRequestEngineerRadio}
-          cameraMode={settings.cameraMode}
-        />
-      )}
+      <canvas
+        ref={rainDropsCanvasRef}
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 z-[12] w-full h-full"
+      />
+
+      {!PERF_FLAGS.noHUD &&
+        (gameState === 'racing' ||
+          gameState === 'paused' ||
+          (gameState === 'pit_test' && pitTestPhase !== 'garage_prep')) && (
+          <React.Profiler
+            id="HUD"
+            onRender={(_id, _phase, actualDuration) => {
+              hudCommitMsRef.current += actualDuration;
+            }}
+          >
+            <HUD
+              playerCar={hudPlayerCar}
+              allCars={hudAllCars}
+              track={hudTrack}
+              notification={hudNotification}
+              narratorCaption={narratorCaption}
+              narratorMuted={settings.muted || settings.narratorMuted}
+              onToggleNarratorMute={handleHudToggleNarratorMute}
+              raceFlag={raceFlag}
+              activeChallenge={activeChallenge}
+              activeStoryChapter={activeStoryChapter}
+              totalLaps={
+                gameState === 'pit_test'
+                  ? 1
+                  : gameMode === 'my_career' && myCareerSave
+                  ? activeCareerSession === 'race'
+                    ? CAREER_TIERS[myCareerSave.tier].lapsPerRace
+                    : 1
+                  : activeStoryChapter?.laps || activeChallenge?.laps || selectedLaps
+              }
+              pitTestBar={
+                gameState === 'pit_test' && pitTestPhase !== 'garage_prep'
+                  ? {
+                      phase: pitTestPhase,
+                      timeLeft: pitTestTimeLeft,
+                      compoundLabel: TYRE_COMPOUNDS[pitTestCompound].label,
+                      compoundColor: TYRE_COMPOUNDS[pitTestCompound].color,
+                      speedLimitKmh: RACE_START_CONFIG.pitSpeedLimitKmh,
+                      onSkipToGrid: finishPitTestToGrid,
+                    }
+                  : null
+              }
+              onPause={handleHudPause}
+              onToggleCamera={handleHudToggleCamera}
+              onRespawn={handleHudRespawn}
+              onSelectPitCompound={handleHudSelectPitCompound}
+              onRequestPitStop={handleHudRequestPitStop}
+              onRequestEngineerRadio={handleHudRequestEngineerRadio}
+              cameraMode={settings.cameraMode}
+            />
+          </React.Profiler>
+        )}
 
       {/* P1 Victory Cinematic Overlay */}
       {gameState === 'victory_cinematic' && (

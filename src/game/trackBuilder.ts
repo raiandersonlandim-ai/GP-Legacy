@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { applyPerfVisibilityToObject, markPerfCategory, PERF_FLAGS } from '../utils/perfFlags';
 import {
   AdvertisingLevel,
   BuildingCollider,
@@ -57,6 +59,40 @@ import {
   sampleTrackTerrainY,
   TRACK_CORRIDOR_MARGIN,
 } from './sceneryArchitecture';
+
+function mergeStaticParts(
+  parts: {
+    geo: THREE.BufferGeometry;
+    pos?: [number, number, number];
+    rot?: [number, number, number];
+    scale?: [number, number, number];
+  }[]
+): THREE.BufferGeometry | null {
+  if (parts.length === 0) return null;
+  const obj = new THREE.Object3D();
+  const converted: THREE.BufferGeometry[] = [];
+  let allHaveUv = true;
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    const g = p.geo.index ? p.geo.toNonIndexed() : p.geo.clone();
+    if (!g.attributes.normal) g.computeVertexNormals();
+    if (!g.attributes.uv) allHaveUv = false;
+    obj.position.set(p.pos?.[0] ?? 0, p.pos?.[1] ?? 0, p.pos?.[2] ?? 0);
+    obj.rotation.set(p.rot?.[0] ?? 0, p.rot?.[1] ?? 0, p.rot?.[2] ?? 0);
+    obj.scale.set(p.scale?.[0] ?? 1, p.scale?.[1] ?? 1, p.scale?.[2] ?? 1);
+    obj.updateMatrix();
+    g.applyMatrix4(obj.matrix);
+    converted.push(g);
+  }
+  if (!allHaveUv) {
+    for (let i = 0; i < converted.length; i++) {
+      if (converted[i].attributes.uv) converted[i].deleteAttribute('uv');
+    }
+  }
+  const merged = mergeGeometries(converted, false);
+  for (let i = 0; i < converted.length; i++) converted[i].dispose();
+  return merged;
+}
 
 export interface TrackFrame {
   point: THREE.Vector3;
@@ -772,7 +808,7 @@ function createAsphaltTextures(options?: {
   normalMap: THREE.CanvasTexture | null;
   roughnessMap: THREE.CanvasTexture | null;
 } {
-  const size = Math.min(2048, Math.max(512, options?.texSize ?? 1024));
+  const size = Math.min(1024, Math.max(512, options?.texSize ?? 1024));
   const anisotropy = Math.max(1, options?.anisotropy ?? 8);
   const scale = size / 512;
   const shoulderWidth = Math.round(34 * scale);
@@ -5766,15 +5802,16 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
   wallGeo.computeVertexNormals();
   wallGeo.computeBoundingSphere();
 
-  // Build Official F1-Style Continuous Dynamic Chevron Racing Line Ribbon directly on Asphalt
+  // Build Official F1-Style Continuous Dynamic Telemetry Cornering & Racing Line Ribbon directly on Asphalt
   const lineGeo = new THREE.BufferGeometry();
   const lineVerts: number[] = [];
   const lineUvs: number[] = [];
   const lineIdealSpeeds: number[] = [];
   const lineBaseBrakes: number[] = [];
+  const lineCornerArcs: number[] = [];
   const lineTrackTs: number[] = [];
   const lineIndices: number[] = [];
-  const lineHalfW = 0.94;
+  const lineHalfW = 0.68;
 
   const lineLaterals: number[] = new Array(samples).fill(0);
   const lookAheadSteps = Math.max(5, Math.round(38 / stepDist));
@@ -5855,6 +5892,22 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
     for (let i = 0; i < samples; i++) smoothBrakingScores[i] = nextB[i];
   }
 
+  const smoothCornerArcs: number[] = new Array(samples).fill(0);
+  for (let i = 0; i < samples; i++) {
+    const curvMag = Math.abs(curvVecs[i].dot(sampleBinormals[i]));
+    smoothCornerArcs[i] = THREE.MathUtils.clamp(curvMag * 3.8, 0, 1);
+  }
+  for (let pass = 0; pass < 8; pass++) {
+    const nextC = [...smoothCornerArcs];
+    for (let i = 0; i < samples; i++) {
+      nextC[i] =
+        smoothCornerArcs[(i - 1 + samples) % samples] * 0.25 +
+        smoothCornerArcs[i] * 0.5 +
+        smoothCornerArcs[(i + 1) % samples] * 0.25;
+    }
+    for (let i = 0; i < samples; i++) smoothCornerArcs[i] = nextC[i];
+  }
+
   // Compute continuous arc-length distances along the racing line so chevrons wrap seamlessly at S/F
   const ribbonCenters: THREE.Vector3[] = new Array(samples);
   const cumArcLens: number[] = new Array(samples + 1).fill(0);
@@ -5870,7 +5923,7 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
     ribbonCenters[i] = pt
       .clone()
       .addScaledVector(right, lineLateral)
-      .addScaledVector(normal, 0.044 + roadCrownAtLine);
+      .addScaledVector(normal, 0.042 + roadCrownAtLine);
   }
   for (let i = 1; i <= samples; i++) {
     const prevPt = ribbonCenters[i - 1];
@@ -5878,7 +5931,7 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
     cumArcLens[i] = cumArcLens[i - 1] + prevPt.distanceTo(curPt);
   }
   const totalRibbonLen = Math.max(10, cumArcLens[samples]);
-  const chevronRepeats = Math.max(24, Math.round(totalRibbonLen / 3.25));
+  const chevronRepeats = Math.max(24, Math.round(totalRibbonLen / 2.65));
   const vPerMeter = chevronRepeats / totalRibbonLen;
 
   for (let i = 0; i <= samples; i++) {
@@ -5895,9 +5948,11 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
 
     const idealSpd = targetSpeeds[idx];
     const baseBrk = smoothBrakingScores[idx];
+    const cornerArc = smoothCornerArcs[idx];
     const tAttr = i === samples ? 1.0 : i / samples;
     lineIdealSpeeds.push(idealSpd, idealSpd);
     lineBaseBrakes.push(baseBrk, baseBrk);
+    lineCornerArcs.push(cornerArc, cornerArc);
     lineTrackTs.push(tAttr, tAttr);
 
     if (i < samples) {
@@ -5913,6 +5968,7 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
   lineGeo.setAttribute('uv', new THREE.Float32BufferAttribute(lineUvs, 2));
   lineGeo.setAttribute('aIdealSpeed', new THREE.Float32BufferAttribute(lineIdealSpeeds, 1));
   lineGeo.setAttribute('aBaseBrake', new THREE.Float32BufferAttribute(lineBaseBrakes, 1));
+  lineGeo.setAttribute('aCornerArc', new THREE.Float32BufferAttribute(lineCornerArcs, 1));
   lineGeo.setAttribute('aTrackT', new THREE.Float32BufferAttribute(lineTrackTs, 1));
   lineGeo.setIndex(lineIndices);
   lineGeo.computeBoundingSphere();
@@ -5923,7 +5979,7 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
     uTrackLen: { value: Math.max(100, totalRibbonLen) },
     uTime: { value: 0 },
     uCornersOnly: { value: 0 },
-    uOpacity: { value: theme.weather === 'night' ? 0.92 : 0.88 },
+    uOpacity: { value: theme.weather === 'night' ? 0.94 : 0.9 },
     uIsNight: { value: theme.weather === 'night' ? 1.0 : 0.0 },
   };
 
@@ -5932,15 +5988,18 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
     vertexShader: /* glsl */ `
       attribute float aIdealSpeed;
       attribute float aBaseBrake;
+      attribute float aCornerArc;
       attribute float aTrackT;
       varying vec2 vUv;
       varying float vIdealSpeed;
       varying float vBaseBrake;
+      varying float vCornerArc;
       varying float vTrackT;
       void main() {
         vUv = uv;
         vIdealSpeed = aIdealSpeed;
         vBaseBrake = aBaseBrake;
+        vCornerArc = aCornerArc;
         vTrackT = aTrackT;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }
@@ -5956,6 +6015,7 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
       varying vec2 vUv;
       varying float vIdealSpeed;
       varying float vBaseBrake;
+      varying float vCornerArc;
       varying float vTrackT;
 
       void main() {
@@ -5966,58 +6026,75 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
         // Dynamic speed-reactive braking/overspeed response just like official F1 games
         float dynUrgency = 0.0;
         float speedExcess = uPlayerSpeed - vIdealSpeed;
-        if (signedM >= -6.0 && signedM < 210.0) {
-          if (speedExcess > 0.8) {
+        if (signedM >= -6.0 && signedM < 220.0) {
+          if (speedExcess > 0.7) {
             float effectiveDist = max(6.0, signedM);
             float reqDecel = (uPlayerSpeed * uPlayerSpeed - vIdealSpeed * vIdealSpeed) / (2.0 * effectiveDist);
-            float distUrgency = clamp(reqDecel / 22.0, 0.0, 1.0);
-            float nearOverspeed = clamp(speedExcess / 13.0, 0.0, 1.0) * smoothstep(55.0, 10.0, max(0.0, signedM));
+            float distUrgency = clamp(reqDecel / 21.0, 0.0, 1.0);
+            float nearOverspeed = clamp(speedExcess / 12.5, 0.0, 1.0) * smoothstep(58.0, 10.0, max(0.0, signedM));
             dynUrgency = max(distUrgency, nearOverspeed);
           } else {
             // Player is already slow enough for this section -> soften static red into safe yellow/green
-            dynUrgency = -0.32 * smoothstep(2.0, -5.0, speedExcess);
+            dynUrgency = -0.34 * smoothstep(2.0, -5.0, speedExcess);
           }
         }
 
-        float hazard = clamp(vBaseBrake * (dynUrgency < 0.0 ? (1.0 + dynUrgency) : 1.0) + max(0.0, dynUrgency) * 0.82, 0.0, 1.0);
+        float hazard = clamp(vBaseBrake * (dynUrgency < 0.0 ? (1.0 + dynUrgency) : 1.0) + max(0.0, dynUrgency) * 0.85, 0.0, 1.0);
 
-        // F1 palette: Emerald Green -> Amber Lift -> Vivid Braking Red
-        vec3 colGreen = vec3(0.08, 0.94, 0.36);
-        vec3 colYellow = vec3(0.99, 0.78, 0.06);
-        vec3 colRed = vec3(1.0, 0.11, 0.12);
-        vec3 lineCol = hazard > 0.54
-          ? mix(colYellow, colRed, smoothstep(0.54, 0.88, hazard))
-          : mix(colGreen, colYellow, smoothstep(0.18, 0.54, hazard));
+        // Sleek F1 Broadcast Telemetry Palette: Emerald-Mint -> Electric Amber -> Laser Crimson
+        vec3 colGreen = vec3(0.06, 0.96, 0.45);
+        vec3 colYellow = vec3(1.0, 0.78, 0.06);
+        vec3 colRed = vec3(1.0, 0.10, 0.15);
+        vec3 lineCol = hazard > 0.52
+          ? mix(colYellow, colRed, smoothstep(0.52, 0.86, hazard))
+          : mix(colGreen, colYellow, smoothstep(0.16, 0.52, hazard));
 
-        // Centered forward-pointing chevron geometry (>>>) with subtle outer guide rails
-        float distFromCenter = abs(vUv.x - 0.5) * 2.0; // 0 at center, 1 at edge
-        float ribbonFade = 1.0 - smoothstep(0.84, 1.0, distFromCenter);
+        // Distance-adaptive anti-aliasing prevents horizon shimmer and keeps close chevrons razor-sharp
+        float distM = max(0.0, signedM);
+        float aa = clamp(0.015 + distM * 0.00055, 0.015, 0.095);
 
-        // Forward-animated chevron pattern
-        float chevPhase = fract(vUv.y - uTime * 0.62 - distFromCenter * 0.56);
+        float distFromCenter = abs(vUv.x - 0.5) * 2.0; // 0 at center, 1 at ribbon edge
+        float outerFeather = 1.0 - smoothstep(0.84, 1.0, distFromCenter);
+
+        // Continuous sleek center telemetry filament (highlights exact apex clip)
+        float centerWidth = mix(0.13, 0.21, max(hazard, vCornerArc * 0.7));
+        float centerCore = 1.0 - smoothstep(centerWidth - 0.04, centerWidth + 0.07, distFromCenter);
+
+        // Crisp forward-swept V-chevrons (>>>) flowing smoothly ahead
+        float chevPhase = fract(vUv.y - uTime * 0.78 - distFromCenter * 0.68);
         float chevDist = abs(chevPhase - 0.5);
-        float chevFill = (1.0 - smoothstep(0.15, 0.22, chevDist)) * (1.0 - smoothstep(0.66, 0.82, distFromCenter));
-        float chevHalo = (1.0 - smoothstep(0.20, 0.31, chevDist)) * (1.0 - smoothstep(0.68, 0.85, distFromCenter));
+        float chevHalf = mix(0.115, 0.145, hazard);
+        float chevBody = (1.0 - smoothstep(chevHalf - aa * 0.45, chevHalf + aa * 0.75, chevDist))
+          * (1.0 - smoothstep(0.60, 0.76, distFromCenter));
+        float chevHalo = (1.0 - smoothstep(chevHalf + 0.03, chevHalf + 0.14 + aa, chevDist))
+          * (1.0 - smoothstep(0.62, 0.80, distFromCenter));
 
-        // Crisp slim outer guide rails framing the chevron stream
-        float sideRail = smoothstep(0.75, 0.81, distFromCenter) * (1.0 - smoothstep(0.86, 0.93, distFromCenter));
-        float sideRailCasing = smoothstep(0.70, 0.76, distFromCenter) * (1.0 - smoothstep(0.91, 0.98, distFromCenter));
+        // Sleek precision dual outer guide rails (stronger during braking/corner entry)
+        float railStrength = mix(0.58, 0.96, max(hazard, vCornerArc * 0.6));
+        float sideRail = smoothstep(0.73, 0.78, distFromCenter) * (1.0 - smoothstep(0.83, 0.88, distFromCenter)) * railStrength;
+        float sideRailHalo = smoothstep(0.68, 0.74, distFromCenter) * (1.0 - smoothstep(0.87, 0.94, distFromCenter)) * railStrength;
 
-        float fillMask = clamp(max(chevFill, sideRail * 0.82), 0.0, 1.0);
-        float casingMask = clamp(max(chevHalo, sideRailCasing) - fillMask * 0.85, 0.0, 1.0);
+        // Subtle braking pulse wave when entering a heavy braking corner hot
+        float brakePulse = 1.0 + 0.18 * smoothstep(0.55, 0.95, hazard) * (0.5 + 0.5 * sin(vUv.y * 2.6 - uTime * 10.5));
 
-        // Dark micro-casing boosts contrast on bright sun-baked asphalt & wet reflections
-        vec3 finalRgb = mix(vec3(0.03, 0.04, 0.06), lineCol * (1.08 + uIsNight * 0.16), fillMask);
+        float fillMask = clamp(max(max(chevBody, centerCore * (0.48 + hazard * 0.34)), sideRail), 0.0, 1.0);
+        float casingMask = clamp(max(max(chevHalo, centerCore * 0.55), sideRailHalo) - fillMask * 0.82, 0.0, 1.0);
 
-        // Corners-Only mode hides flat-out straights cleanly
+        // Specular center ridge boost + dark micro-casing for sun/rain asphalt readability
+        vec3 highlightCol = lineCol * brakePulse * (1.06 + centerCore * 0.24 + uIsNight * 0.16);
+        highlightCol = mix(highlightCol, vec3(1.0, 0.96, 0.88), centerCore * smoothstep(0.68, 1.0, hazard) * 0.32);
+        vec3 finalRgb = mix(vec3(0.02, 0.03, 0.05), highlightCol, fillMask);
+
+        // Corners-Only mode smoothly reveals entire braking zone -> apex -> corner exit arc
         float cornerMask = 1.0;
         if (uCornersOnly > 0.5) {
-          cornerMask = smoothstep(0.14, 0.34, max(vBaseBrake, max(0.0, dynUrgency)));
+          float cornerPresence = max(vBaseBrake, max(vCornerArc * 0.88, max(0.0, dynUrgency)));
+          cornerMask = smoothstep(0.09, 0.28, cornerPresence);
         }
 
-        // Subtle proximity clarity boost ahead of car and smooth fade behind rear wing
-        float carWindowAlpha = smoothstep(-22.0, -3.0, signedM) * (0.76 + 0.24 * smoothstep(220.0, 30.0, max(0.0, signedM)));
-        float alpha = (fillMask * 0.94 + casingMask * 0.52) * ribbonFade * cornerMask * carWindowAlpha * uOpacity;
+        // Smooth visibility window ahead of car + gentle fade behind rear wing
+        float carWindowAlpha = smoothstep(-18.0, -2.0, signedM) * (0.72 + 0.28 * smoothstep(235.0, 28.0, distM));
+        float alpha = (fillMask * 0.95 + casingMask * 0.46) * outerFeather * cornerMask * carWindowAlpha * uOpacity;
         if (alpha < 0.01) discard;
 
         gl_FragColor = vec4(finalRgb, alpha);
@@ -6026,8 +6103,8 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
     transparent: true,
     depthWrite: false,
     polygonOffset: true,
-    polygonOffsetFactor: -3,
-    polygonOffsetUnits: -3,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
     side: THREE.DoubleSide,
   });
   const racingLineMesh = new THREE.Mesh(lineGeo, racingLineMat);
@@ -6061,34 +6138,31 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
     theme.weather === 'rain' ? 0.10 : theme.weather === 'fog' ? 0.06 : 0.02;
 
   const makeRoadMat = (mapTex: THREE.CanvasTexture) => {
-    if (gd.useWetClearcoat && isWet) {
-      return new THREE.MeshPhysicalMaterial({
-        map: mapTex,
-        normalMap: asphaltNormal ?? undefined,
-        normalScale: new THREE.Vector2(0.72, 0.72),
-        roughnessMap: asphaltRough ?? undefined,
-        color: new THREE.Color('#ffffff'),
-        vertexColors: true,
-        roughness: roadBaseRoughness,
-        metalness: roadBaseMetalness,
-        clearcoat: theme.weather === 'rain' ? 0.56 : 0.34,
-        clearcoatRoughness: theme.weather === 'rain' ? 0.14 : 0.24,
-        clearcoatNormalMap: asphaltNormal ?? undefined,
-        clearcoatNormalScale: new THREE.Vector2(0.32, 0.32),
-        envMapIntensity: theme.weather === 'rain' ? 0.94 : 0.76,
-        side: THREE.DoubleSide,
-      });
-    }
+    const isWetCoated = gd.useWetClearcoat && isWet;
     return new THREE.MeshStandardMaterial({
       map: mapTex,
       normalMap: asphaltNormal ?? undefined,
-      normalScale: new THREE.Vector2(0.65, 0.65),
+      normalScale: new THREE.Vector2(isWetCoated ? 0.72 : 0.65, isWetCoated ? 0.72 : 0.65),
       roughnessMap: asphaltRough ?? undefined,
       color: new THREE.Color('#ffffff'),
       vertexColors: true,
-      roughness: roadBaseRoughness,
-      metalness: roadBaseMetalness,
-      envMapIntensity: isWet ? 0.78 : 0.38,
+      roughness: isWetCoated
+        ? theme.weather === 'rain'
+          ? 0.22
+          : 0.42
+        : roadBaseRoughness,
+      metalness: isWetCoated
+        ? theme.weather === 'rain'
+          ? 0.18
+          : 0.09
+        : roadBaseMetalness,
+      envMapIntensity: isWetCoated
+        ? theme.weather === 'rain'
+          ? 1.15
+          : 0.85
+        : isWet
+        ? 0.78
+        : 0.38,
       side: THREE.DoubleSide,
     });
   };
@@ -6343,6 +6417,7 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
   gantryGroup.matrixAutoUpdate = false;
 
   const sceneryGroup = new THREE.Group();
+  markPerfCategory(gantryGroup, 'buildings');
   sceneryGroup.add(gantryGroup);
 
   // Roadside earth/verge embankment skirts beneath curbs + Track-aware 3D sculpted terrain relief
@@ -6359,6 +6434,7 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
   skirtMesh.receiveShadow = true;
   skirtMesh.updateMatrix();
   skirtMesh.matrixAutoUpdate = false;
+  markPerfCategory(skirtMesh, 'terrain');
   sceneryGroup.add(skirtMesh);
 
   const bridgePierColliders: BuildingCollider[] = [];
@@ -6374,6 +6450,7 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
     bridgeGirderMesh.receiveShadow = true;
     bridgeGirderMesh.updateMatrix();
     bridgeGirderMesh.matrixAutoUpdate = false;
+    markPerfCategory(bridgeGirderMesh, 'buildings');
     sceneryGroup.add(bridgeGirderMesh);
 
     // Place 4 concrete bridge piers supporting the overpass cleanly outside the lower underpass barriers
@@ -6391,6 +6468,11 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
     );
     const pierMinLoDist = halfW + curbW + loRunoff + 1.85;
     const pierYaw = Math.atan2(upTan.x, upTan.z);
+    const bridgePierParts: {
+      geo: THREE.BufferGeometry;
+      pos: [number, number, number];
+      rot: [number, number, number];
+    }[] = [];
 
     for (const sideLat of [-1, 1]) {
       const latOff = sideLat * (halfW + curbW + 0.55);
@@ -6414,17 +6496,11 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
         const deckTopY = samplePoints[upDeckIdx].y - 1.1;
         const pierBottomY = loPt.y - 6.0;
         const pierH = Math.max(6.0, deckTopY - pierBottomY);
-        const pierMesh = new THREE.Mesh(
-          new THREE.BoxGeometry(1.6, pierH, 2.2),
-          bridgeConcreteMat
-        );
-        pierMesh.position.set(px, pierBottomY + pierH * 0.5, pz);
-        pierMesh.rotation.set(0, pierYaw, 0);
-        pierMesh.castShadow = true;
-        pierMesh.receiveShadow = true;
-        pierMesh.updateMatrix();
-        pierMesh.matrixAutoUpdate = false;
-        sceneryGroup.add(pierMesh);
+        bridgePierParts.push({
+          geo: new THREE.BoxGeometry(1.6, pierH, 2.2),
+          pos: [px, pierBottomY + pierH * 0.5, pz],
+          rot: [0, pierYaw, 0],
+        });
 
         bridgePierColliders.push({
           x: px,
@@ -6438,6 +6514,16 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
           label: 'Pilar do Viaduto',
         });
       }
+    }
+    const mergedBridgePiersGeo = mergeStaticParts(bridgePierParts);
+    if (mergedBridgePiersGeo) {
+      const bridgePiersMesh = new THREE.Mesh(mergedBridgePiersGeo, bridgeConcreteMat);
+      bridgePiersMesh.castShadow = true;
+      bridgePiersMesh.receiveShadow = true;
+      bridgePiersMesh.updateMatrix();
+      bridgePiersMesh.matrixAutoUpdate = false;
+      markPerfCategory(bridgePiersMesh, 'buildings');
+      sceneryGroup.add(bridgePiersMesh);
     }
   }
 
@@ -7039,6 +7125,7 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
   startMarshalRig.group.position.copy(marshalPos);
   startMarshalRig.group.lookAt(startPt.clone().addScaledVector(startTangent, -12));
   sceneryGroup.add(startMarshalRig.group);
+  applyPerfVisibilityToObject(sceneryGroup);
 
   const setRacingLineVisible = (visible: boolean) => {
     racingLineMesh.visible = visible;
@@ -8112,22 +8199,31 @@ function buildThemeScenery(
   pitApronGroup.add(pitTerraceBase);
 
   const pitLineMat = new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.45 });
-  const pitBoxLines = new THREE.Group();
-  const pitBoxStopBar = new THREE.Mesh(new THREE.BoxGeometry(3.5, 0.014, 0.28), pitLineMat);
-  pitBoxStopBar.position.set(0, 0.012 + samplePitLocalDeltaY(0, 3.25), 3.25);
-  const pitBoxRearBar = new THREE.Mesh(new THREE.BoxGeometry(3.5, 0.014, 0.22), pitLineMat);
-  pitBoxRearBar.position.set(0, 0.012 + samplePitLocalDeltaY(0, -3.25), -3.25);
   const pitBoxSideDyF = samplePitLocalDeltaY(0, 3.25);
   const pitBoxSideDyR = samplePitLocalDeltaY(0, -3.25);
   const pitBoxSideMidY = 0.012 + 0.5 * (pitBoxSideDyF + pitBoxSideDyR);
   const pitBoxPitch = -Math.atan2(pitBoxSideDyF - pitBoxSideDyR, 6.5);
-  const pitBoxSideL = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.014, 6.7), pitLineMat);
-  pitBoxSideL.position.set(-1.64, pitBoxSideMidY, 0);
-  pitBoxSideL.rotation.x = pitBoxPitch;
-  const pitBoxSideR = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.014, 6.7), pitLineMat);
-  pitBoxSideR.position.set(1.64, pitBoxSideMidY, 0);
-  pitBoxSideR.rotation.x = pitBoxPitch;
-  pitBoxLines.add(pitBoxStopBar, pitBoxRearBar, pitBoxSideL, pitBoxSideR);
+  const pitBoxLinesGeo = mergeStaticParts([
+    {
+      geo: new THREE.BoxGeometry(3.5, 0.014, 0.28),
+      pos: [0, 0.012 + samplePitLocalDeltaY(0, 3.25), 3.25],
+    },
+    {
+      geo: new THREE.BoxGeometry(3.5, 0.014, 0.22),
+      pos: [0, 0.012 + samplePitLocalDeltaY(0, -3.25), -3.25],
+    },
+    {
+      geo: new THREE.BoxGeometry(0.22, 0.014, 6.7),
+      pos: [-1.64, pitBoxSideMidY, 0],
+      rot: [pitBoxPitch, 0, 0],
+    },
+    {
+      geo: new THREE.BoxGeometry(0.22, 0.014, 6.7),
+      pos: [1.64, pitBoxSideMidY, 0],
+      rot: [pitBoxPitch, 0, 0],
+    },
+  ]);
+  const pitBoxLines = new THREE.Mesh(pitBoxLinesGeo ?? new THREE.BoxGeometry(0.01, 0.01, 0.01), pitLineMat);
 
   // Team Pit Garage Building with chamfered bays, overhanging pit canopy eave & structural steel beams
   const makeBeveledCapGeo = (w: number, h: number, d: number, bevel = 0.16): THREE.BufferGeometry => {
@@ -8342,12 +8438,19 @@ function buildThemeScenery(
       metalness: 0.45,
     });
     const standGantryGeo = new THREE.BoxGeometry(0.1, 0.72, 4.1);
+    const standPostParts: { geo: THREE.BufferGeometry; pos: [number, number, number] }[] = [];
+    const standRoofParts: { geo: THREE.BufferGeometry; pos: [number, number, number] }[] = [];
+    const timingMonitorParts: { geo: THREE.BufferGeometry; pos: [number, number, number] }[] = [];
     [-14, 0, 14].forEach((sz, sIdx) => {
       const standDy = samplePitLocalDeltaY(-2.55, sz);
-      const standPost = new THREE.Mesh(new THREE.BoxGeometry(0.22, 2.25, 0.22), steelBeamMat);
-      standPost.position.set(-2.55, 1.12 + standDy, sz);
-      const standRoof = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.14, 4.6), standAwningMat);
-      standRoof.position.set(-2.55, 2.28 + standDy, sz);
+      standPostParts.push({
+        geo: new THREE.BoxGeometry(0.22, 2.25, 0.22),
+        pos: [-2.55, 1.12 + standDy, sz],
+      });
+      standRoofParts.push({
+        geo: new THREE.BoxGeometry(1.4, 0.14, 4.6),
+        pos: [-2.55, 2.28 + standDy, sz],
+      });
       const standLivery = pitBoxLiveries[sIdx === 1 ? 3 : sIdx === 0 ? 1 : 5];
       const standTex = getCachedPitBoxBoardTexture(standLivery, 'gantry', gd.anisotropy);
       const standBanner = new THREE.Mesh(
@@ -8359,18 +8462,38 @@ function buildThemeScenery(
         })
       );
       standBanner.position.set(-2.52, 2.66 + standDy, sz);
-      freezeStatic(standPost);
-      freezeStatic(standRoof);
       freezeStatic(standBanner);
-      pitApronGroup.add(standPost, standRoof, standBanner);
+      markPerfCategory(standBanner, 'buildings');
+      pitApronGroup.add(standBanner);
 
       if (!isHistoricEra) {
-        const timingMonitor = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.56, 1.35), wallScreenMat);
-        timingMonitor.position.set(-2.45, 1.48 + standDy, sz);
-        freezeStatic(timingMonitor);
-        pitApronGroup.add(timingMonitor);
+        timingMonitorParts.push({
+          geo: new THREE.BoxGeometry(0.08, 0.56, 1.35),
+          pos: [-2.45, 1.48 + standDy, sz],
+        });
       }
     });
+    const mergedStandPosts = mergeStaticParts(standPostParts);
+    if (mergedStandPosts) {
+      const m = new THREE.Mesh(mergedStandPosts, steelBeamMat);
+      freezeStatic(m);
+      markPerfCategory(m, 'buildings');
+      pitApronGroup.add(m);
+    }
+    const mergedStandRoofs = mergeStaticParts(standRoofParts);
+    if (mergedStandRoofs) {
+      const m = new THREE.Mesh(mergedStandRoofs, standAwningMat);
+      freezeStatic(m);
+      markPerfCategory(m, 'buildings');
+      pitApronGroup.add(m);
+    }
+    const mergedTimingMonitors = mergeStaticParts(timingMonitorParts);
+    if (mergedTimingMonitors) {
+      const m = new THREE.Mesh(mergedTimingMonitors, wallScreenMat);
+      freezeStatic(m);
+      markPerfCategory(m, 'buildings');
+      pitApronGroup.add(m);
+    }
   }
 
   // Race Control Observation Tower (simple concrete/painted steel timing tower in historic eras)
@@ -8391,10 +8514,14 @@ function buildThemeScenery(
   towerBase.position.set(10.2, 7.5 + towerDy, 38);
   towerBase.castShadow = true;
   towerBase.receiveShadow = true;
-  const towerPlinth = new THREE.Mesh(makeBeveledCapGeo(7.2, 1.3, 7.2, 0.22), concreteTrimMat);
-  towerPlinth.position.set(10.2, 0.45 + towerDy, 38);
-  const towerDeckSlab = new THREE.Mesh(makeBeveledCapGeo(7.8, 0.45, 7.8, 0.14), concreteTrimMat);
-  towerDeckSlab.position.set(10.2, 12.4 + towerDy, 38);
+  const towerConcreteGeo = mergeStaticParts([
+    { geo: makeBeveledCapGeo(7.2, 1.3, 7.2, 0.22), pos: [10.2, 0.45 + towerDy, 38] },
+    { geo: makeBeveledCapGeo(7.8, 0.45, 7.8, 0.14), pos: [10.2, 12.4 + towerDy, 38] },
+  ]);
+  const towerConcreteMesh = new THREE.Mesh(
+    towerConcreteGeo ?? makeBeveledCapGeo(7.2, 1.3, 7.2, 0.22),
+    concreteTrimMat
+  );
   const towerGlass = new THREE.Mesh(
     new THREE.BoxGeometry(6.9, 3.4, 6.9),
     new THREE.MeshStandardMaterial({
@@ -8407,33 +8534,43 @@ function buildThemeScenery(
     })
   );
   towerGlass.position.set(10.2, 14.2 + towerDy, 38);
-  const towerRoofEave = new THREE.Mesh(makeBeveledCapGeo(8.8, 0.65, 8.8, 0.22), steelBeamMat);
-  towerRoofEave.position.set(10.2, 16.1 + towerDy, 38);
-  const towerMast = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.16, 4.2, 8), steelBeamMat);
-  towerMast.position.set(10.2, 18.4 + towerDy, 38);
-  const towerStruts: THREE.Mesh[] = [];
+  const towerSteelParts: { geo: THREE.BufferGeometry; pos: [number, number, number] }[] = [
+    { geo: makeBeveledCapGeo(8.8, 0.65, 8.8, 0.22), pos: [10.2, 16.1 + towerDy, 38] },
+    { geo: new THREE.CylinderGeometry(0.08, 0.16, 4.2, 8), pos: [10.2, 18.4 + towerDy, 38] },
+  ];
   for (const sx of [-3.15, 3.15]) {
     for (const sz of [-3.15, 3.15]) {
-      const col = new THREE.Mesh(new THREE.BoxGeometry(0.38, 15.8, 0.38), steelBeamMat);
-      col.position.set(10.2 + sx, 7.9 + towerDy, 38 + sz);
-      towerStruts.push(col);
+      towerSteelParts.push({
+        geo: new THREE.BoxGeometry(0.38, 15.8, 0.38),
+        pos: [10.2 + sx, 7.9 + towerDy, 38 + sz],
+      });
     }
   }
+  const towerSteelMesh = new THREE.Mesh(
+    mergeStaticParts(towerSteelParts) ?? makeBeveledCapGeo(8.8, 0.65, 8.8, 0.22),
+    steelBeamMat
+  );
 
-  const staticPitParts = [
-    pitRoadMesh,
-    pitBoxLines,
+  const pitBuildingParts = [
     garageBody,
     garageRoof,
     garagePlinth,
     pitSign,
     towerBase,
-    towerPlinth,
-    towerDeckSlab,
+    towerConcreteMesh,
     towerGlass,
-    towerRoofEave,
-    towerMast,
-    ...towerStruts,
+    towerSteelMesh,
+  ];
+  markPerfCategory(bayPillarInst, 'buildings');
+  markPerfCategory(pitRoofBeamInst, 'buildings');
+  markPerfCategory(bayInst, 'buildings');
+  pitBuildingParts.forEach((p) => {
+    markPerfCategory(p, 'buildings');
+  });
+  const staticPitParts = [
+    pitRoadMesh,
+    pitBoxLines,
+    ...pitBuildingParts,
   ];
   staticPitParts.forEach((p) => {
     freezeStatic(p);
@@ -10675,6 +10812,7 @@ function buildThemeScenery(
       inst.instanceMatrix.needsUpdate = true;
       inst.computeBoundingSphere();
       freezeStatic(inst);
+      markPerfCategory(inst, 'buildings');
       group.add(inst);
     });
     for (let v = 0; v < SPECTATOR_ARCHETYPES.length; v++) {
@@ -10688,6 +10826,8 @@ function buildThemeScenery(
       if (bInst.instanceColor) bInst.instanceColor.needsUpdate = true;
       bInst.computeBoundingSphere();
       hInst.computeBoundingSphere();
+      markPerfCategory(bInst, 'crowd');
+      markPerfCategory(hInst, 'crowd');
       group.add(bInst, hInst);
     }
 
@@ -10765,6 +10905,7 @@ function buildThemeScenery(
       pfInst.instanceMatrix.needsUpdate = true;
       pfInst.computeBoundingSphere();
       freezeStatic(pfInst);
+      markPerfCategory(pfInst, 'buildings');
       group.add(pfInst);
 
       const ppInst = new THREE.InstancedMesh(perimPostGeo, postMat, perimFencePosts.length);
@@ -10772,6 +10913,7 @@ function buildThemeScenery(
       ppInst.instanceMatrix.needsUpdate = true;
       ppInst.computeBoundingSphere();
       freezeStatic(ppInst);
+      markPerfCategory(ppInst, 'buildings');
       group.add(ppInst);
     }
   }
@@ -10959,6 +11101,8 @@ function buildThemeScenery(
     pylonHeadInst.computeBoundingSphere();
     freezeStatic(pylonPoleInst);
     freezeStatic(pylonHeadInst);
+    markPerfCategory(pylonPoleInst, 'buildings');
+    markPerfCategory(pylonHeadInst, 'buildings');
     group.add(pylonPoleInst, pylonHeadInst);
     if (floodPoolInst) {
       floodPoolInst.count = placedPylons;
@@ -11088,6 +11232,8 @@ function buildThemeScenery(
     towerCrownInst.computeBoundingSphere();
     freezeStatic(towerInst);
     freezeStatic(towerCrownInst);
+    markPerfCategory(towerInst, 'buildings');
+    markPerfCategory(towerCrownInst, 'buildings');
     group.add(towerInst, towerCrownInst);
 
     if (themeId === 'yas_marina') {
@@ -11127,6 +11273,7 @@ function buildThemeScenery(
       bridgeGroup.position.copy(hPt);
       bridgeGroup.quaternion.setFromUnitVectors(zForward, hTan);
       freezeStatic(bridgeGroup);
+      markPerfCategory(bridgeGroup, 'buildings');
       group.add(bridgeGroup);
 
       [-hotelSpanR, hotelSpanR].forEach((offsetX) => {
@@ -11137,11 +11284,13 @@ function buildThemeScenery(
         const pier = new THREE.Mesh(new THREE.CylinderGeometry(3.5, 4.2, pierH, 16), glassWingMat);
         pier.position.set(px, pGround.minY - 22.0 + pierH * 0.5, pz);
         freezeStatic(pier);
+        markPerfCategory(pier, 'buildings');
         group.add(pier);
 
         const halo = new THREE.Mesh(new THREE.CylinderGeometry(3.85, 3.85, 1.1, 16), canopyMat);
         halo.position.set(px, hPt.y + 11.0, pz);
         freezeStatic(halo);
+        markPerfCategory(halo, 'buildings');
         group.add(halo);
 
         buildingColliders.push({
@@ -11191,6 +11340,7 @@ function buildThemeScenery(
       marina.rotation.x = -Math.PI / 2;
       marina.position.set(165, -3.5, 425);
       freezeStatic(marina);
+      markPerfCategory(marina, 'terrain');
       group.add(marina);
 
       const hullMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.3, metalness: 0.2 });
@@ -11213,6 +11363,7 @@ function buildThemeScenery(
         yacht.position.set(yx, -3.5, yz);
         yacht.rotation.y = yaw;
         freezeStatic(yacht);
+        markPerfCategory(yacht, 'buildings');
         group.add(yacht);
       });
     } else {
@@ -11221,6 +11372,7 @@ function buildThemeScenery(
       bayMain.scale.set(342, 282, 1);
       bayMain.position.set(-760, -3.4, -855);
       freezeStatic(bayMain);
+      markPerfCategory(bayMain, 'terrain');
       group.add(bayMain);
 
       const bayChannel = new THREE.Mesh(new THREE.CircleGeometry(1, 32), marinaMat);
@@ -11228,6 +11380,7 @@ function buildThemeScenery(
       bayChannel.scale.set(142, 132, 1);
       bayChannel.position.set(-560, -3.4, -495);
       freezeStatic(bayChannel);
+      markPerfCategory(bayChannel, 'terrain');
       group.add(bayChannel);
 
       const hullMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.3, metalness: 0.2 });
@@ -11256,6 +11409,7 @@ function buildThemeScenery(
         boat.position.set(yx, -3.4, yz);
         boat.rotation.y = yaw;
         freezeStatic(boat);
+        markPerfCategory(boat, 'buildings');
         group.add(boat);
       });
     }
@@ -11397,6 +11551,8 @@ function buildThemeScenery(
         cInst.visible = visible;
         freezeStatic(tInst);
         freezeStatic(cInst);
+        markPerfCategory(tInst, 'trees');
+        markPerfCategory(cInst, 'trees');
         group.add(tInst, cInst);
         return [tInst, cInst];
       };
@@ -11499,6 +11655,7 @@ function buildThemeScenery(
       if (sInst.instanceColor) sInst.instanceColor.needsUpdate = true;
       sInst.computeBoundingSphere();
       freezeStatic(sInst);
+      markPerfCategory(sInst, 'trees');
       group.add(sInst);
       fineDetailChunks.push({ obj: sInst, center, maxDist: isLowVegetationTier ? 170 : 250 });
     });
@@ -11531,6 +11688,7 @@ function buildThemeScenery(
       northSeaPlane.rotation.x = -Math.PI / 2;
       northSeaPlane.position.set(0, -2.0, -875);
       freezeStatic(northSeaPlane);
+      markPerfCategory(northSeaPlane, 'terrain');
       group.add(northSeaPlane);
     } else if (themeId === 'imola') {
       hasAnimatedWater = true;
@@ -11547,6 +11705,7 @@ function buildThemeScenery(
       santernoPlane.rotation.x = -Math.PI / 2;
       santernoPlane.position.set(110, -2.2, 258);
       freezeStatic(santernoPlane);
+      markPerfCategory(santernoPlane, 'terrain');
       group.add(santernoPlane);
     } else if (themeId === 'montreal') {
       hasAnimatedWater = true;
@@ -11563,6 +11722,7 @@ function buildThemeScenery(
       montrealWaterPlane.rotation.x = -Math.PI / 2;
       montrealWaterPlane.position.set(-500, -2.2, 120);
       freezeStatic(montrealWaterPlane);
+      markPerfCategory(montrealWaterPlane, 'terrain');
       group.add(montrealWaterPlane);
     }
 
@@ -11773,6 +11933,8 @@ function buildThemeScenery(
         fInst.visible = visible;
         freezeStatic(tInst);
         freezeStatic(fInst);
+        markPerfCategory(tInst, 'trees');
+        markPerfCategory(fInst, 'trees');
         group.add(tInst, fInst);
         objs.push(tInst, fInst);
 
@@ -11788,6 +11950,7 @@ function buildThemeScenery(
           cardInst.computeBoundingSphere();
           cardInst.visible = visible;
           freezeStatic(cardInst);
+          markPerfCategory(cardInst, 'trees');
           group.add(cardInst);
           objs.push(cardInst);
         }
@@ -11962,6 +12125,8 @@ function buildThemeScenery(
         pcInst.visible = visible;
         freezeStatic(ptInst);
         freezeStatic(pcInst);
+        markPerfCategory(ptInst, 'trees');
+        markPerfCategory(pcInst, 'trees');
         group.add(ptInst, pcInst);
         return [ptInst, pcInst];
       };
@@ -12078,6 +12243,8 @@ function buildThemeScenery(
       ilPalmCInst.computeBoundingSphere();
       freezeStatic(ilPalmTInst);
       freezeStatic(ilPalmCInst);
+      markPerfCategory(ilPalmTInst, 'trees');
+      markPerfCategory(ilPalmCInst, 'trees');
       group.add(ilPalmTInst, ilPalmCInst);
     }
 
@@ -12178,6 +12345,7 @@ function buildThemeScenery(
       if (sInst.instanceColor) sInst.instanceColor.needsUpdate = true;
       sInst.computeBoundingSphere();
       freezeStatic(sInst);
+      markPerfCategory(sInst, 'trees');
       group.add(sInst);
       fineDetailChunks.push({ obj: sInst, center, maxDist: isLowVegetationTier ? 165 : 260 });
 
@@ -12191,6 +12359,7 @@ function buildThemeScenery(
         if (scInst.instanceColor) scInst.instanceColor.needsUpdate = true;
         scInst.computeBoundingSphere();
         freezeStatic(scInst);
+        markPerfCategory(scInst, 'trees');
         group.add(scInst);
         fineDetailChunks.push({ obj: scInst, center, maxDist: 145 });
       }
@@ -12313,6 +12482,7 @@ function buildThemeScenery(
         if (gInst.instanceColor) gInst.instanceColor.needsUpdate = true;
         gInst.computeBoundingSphere();
         freezeStatic(gInst);
+        markPerfCategory(gInst, 'trees');
         group.add(gInst);
         fineDetailChunks.push({ obj: gInst, center, maxDist: 185 });
       });
@@ -12334,6 +12504,7 @@ function buildThemeScenery(
       lakeMesh.rotation.x = -Math.PI / 2;
       lakeMesh.position.set(-140, -2.5, 195);
       freezeStatic(lakeMesh);
+      markPerfCategory(lakeMesh, 'terrain');
       group.add(lakeMesh);
     }
 
@@ -12412,6 +12583,8 @@ function buildThemeScenery(
       hFInst.computeBoundingSphere();
       freezeStatic(hTInst);
       freezeStatic(hFInst);
+      markPerfCategory(hTInst, 'trees');
+      markPerfCategory(hFInst, 'trees');
       group.add(hTInst, hFInst);
     }
     if (hillPineTrunkMats.length > 0) {
@@ -12429,6 +12602,8 @@ function buildThemeScenery(
       hpCInst.computeBoundingSphere();
       freezeStatic(hpTInst);
       freezeStatic(hpCInst);
+      markPerfCategory(hpTInst, 'trees');
+      markPerfCategory(hpCInst, 'trees');
       group.add(hpTInst, hpCInst);
     }
   }
@@ -12522,6 +12697,7 @@ function buildThemeScenery(
         inst.instanceMatrix.needsUpdate = true;
         inst.computeBoundingSphere();
         freezeStatic(inst);
+        markPerfCategory(inst, 'buildings');
         group.add(inst);
       });
     }
@@ -12554,11 +12730,14 @@ function buildThemeScenery(
   if (medicalBase) {
     checker.registerFootprint(medicalBase.x, medicalBase.z, 8.5);
     const medicalGroup = new THREE.Group();
-    const medFoundation = new THREE.Mesh(
-      new THREE.BoxGeometry(11.8, 36.0, 14.8),
+    const medConcreteGeo = mergeStaticParts([
+      { geo: new THREE.BoxGeometry(11.8, 36.0, 14.8), pos: [0, -18.0, 0] },
+      { geo: makeBeveledCapGeo(3.2, 0.28, 7.6, 0.08), pos: [-6.6, 2.35, 0] },
+    ]);
+    const medConcreteMesh = new THREE.Mesh(
+      medConcreteGeo ?? new THREE.BoxGeometry(11.8, 36.0, 14.8),
       concreteTrimMat
     );
-    medFoundation.position.y = -18.0;
     const medBldg = new THREE.Mesh(
       new THREE.BoxGeometry(11, 6.2, 14),
       new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.45 })
@@ -12569,33 +12748,32 @@ function buildThemeScenery(
       new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.4 })
     );
     medRoofEave.position.y = 4.95;
-    const medCanopy = new THREE.Mesh(makeBeveledCapGeo(3.2, 0.28, 7.6, 0.08), concreteTrimMat);
-    medCanopy.position.set(-6.6, 2.35, 0);
-    [-3.1, 3.1].forEach((cz) => {
-      const strut = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.2, 0.22), steelBeamMat);
-      strut.position.set(-6.4, 2.1, cz);
-      strut.rotation.z = 0.22;
-      medicalGroup.add(strut);
-    });
+    const medStrutsGeo = mergeStaticParts(
+      [-3.1, 3.1].map((cz) => ({
+        geo: new THREE.BoxGeometry(2.8, 0.2, 0.22),
+        pos: [-6.4, 2.1, cz] as [number, number, number],
+        rot: [0, 0, 0.22] as [number, number, number],
+      }))
+    );
+    if (medStrutsGeo) medicalGroup.add(new THREE.Mesh(medStrutsGeo, steelBeamMat));
     const medGlass = new THREE.Mesh(
       new THREE.BoxGeometry(11.16, 1.15, 11.4),
       new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.14, metalness: 0.8 })
     );
     medGlass.position.y = 1.3;
-    const crossH = new THREE.Mesh(
-      new THREE.BoxGeometry(0.2, 0.9, 2.8),
+    const medCrossGeo = mergeStaticParts([
+      { geo: new THREE.BoxGeometry(0.2, 0.9, 2.8), pos: [-5.56, 3.3, 0] },
+      { geo: new THREE.BoxGeometry(0.2, 2.8, 0.9), pos: [-5.56, 3.3, 0] },
+    ]);
+    const medCross = new THREE.Mesh(
+      medCrossGeo ?? new THREE.BoxGeometry(0.2, 2.8, 0.9),
       new THREE.MeshBasicMaterial({ color: '#dc2626' })
     );
-    crossH.position.set(-5.56, 3.3, 0);
-    const crossV = new THREE.Mesh(
-      new THREE.BoxGeometry(0.2, 2.8, 0.9),
-      new THREE.MeshBasicMaterial({ color: '#dc2626' })
-    );
-    crossV.position.set(-5.56, 3.3, 0);
-    medicalGroup.add(medFoundation, medBldg, medRoofEave, medCanopy, medGlass, crossH, crossV);
+    medicalGroup.add(medConcreteMesh, medBldg, medRoofEave, medGlass, medCross);
     medicalGroup.position.copy(medicalBase);
     medicalGroup.quaternion.setFromUnitVectors(zForward, pitBoxFrame.tangent);
     freezeStatic(medicalGroup);
+    markPerfCategory(medicalGroup, 'buildings');
     group.add(medicalGroup);
     buildingColliders.push({
       x: medicalBase.x,
@@ -12615,11 +12793,15 @@ function buildThemeScenery(
   if (vipPos) {
     checker.registerFootprint(vipPos.x, vipPos.z, 13.0);
     const vipGroup = new THREE.Group();
-    const vipFoundation = new THREE.Mesh(
-      new THREE.BoxGeometry(12.8, 36.0, 24.8),
+    const vipConcreteGeo = mergeStaticParts([
+      { geo: new THREE.BoxGeometry(12.8, 36.0, 24.8), pos: [0, -18.0, 0] },
+      { geo: makeBeveledCapGeo(13.0, 0.9, 25.0, 0.18), pos: [0, 0.0, 0] },
+      { geo: makeBeveledCapGeo(14.0, 0.34, 24.4, 0.08), pos: [0, 4.3, 0] },
+    ]);
+    const vipConcreteMesh = new THREE.Mesh(
+      vipConcreteGeo ?? new THREE.BoxGeometry(12.8, 36.0, 24.8),
       concreteTrimMat
     );
-    vipFoundation.position.y = -18.0;
     const vipFacadeTex = createModernFacadeTexture('#0f172a', '#1e3a5f', '#38bdf8', isNight);
     vipFacadeTex.anisotropy = gd.anisotropy;
     anisoTextures.push(vipFacadeTex);
@@ -12630,29 +12812,28 @@ function buildThemeScenery(
     vipHull.position.y = 3.4;
     vipHull.castShadow = true;
     vipHull.receiveShadow = true;
-    const vipPlinth = new THREE.Mesh(makeBeveledCapGeo(13.0, 0.9, 25.0, 0.18), concreteTrimMat);
-    vipPlinth.position.y = 0.0;
     const vipGlass = new THREE.Mesh(
       new THREE.BoxGeometry(12.2, 3.2, 22),
       new THREE.MeshStandardMaterial({ color: '#38bdf8', roughness: 0.1, metalness: 0.88 })
     );
     vipGlass.position.y = 6.2;
-    const vipBalconyDeck = new THREE.Mesh(makeBeveledCapGeo(14.0, 0.34, 24.4, 0.08), concreteTrimMat);
-    vipBalconyDeck.position.y = 4.3;
-    const vipRoofEave = new THREE.Mesh(makeBeveledCapGeo(14.8, 0.62, 26.4, 0.2), steelBeamMat);
-    vipRoofEave.position.y = 8.45;
+    const vipSteelParts: { geo: THREE.BufferGeometry; pos: [number, number, number] }[] = [
+      { geo: makeBeveledCapGeo(14.8, 0.62, 26.4, 0.2), pos: [0, 8.45, 0] },
+    ];
     for (let vIdx = 0; vIdx < 6; vIdx++) {
       const vz = -10 + vIdx * 4;
-      const rib = new THREE.Mesh(new THREE.BoxGeometry(14.4, 0.36, 0.28), steelBeamMat);
-      rib.position.set(0, 8.05, vz);
-      const mullion = new THREE.Mesh(new THREE.BoxGeometry(12.5, 4.1, 0.24), steelBeamMat);
-      mullion.position.set(0, 6.1, vz);
-      vipGroup.add(rib, mullion);
+      vipSteelParts.push({ geo: new THREE.BoxGeometry(14.4, 0.36, 0.28), pos: [0, 8.05, vz] });
+      vipSteelParts.push({ geo: new THREE.BoxGeometry(12.5, 4.1, 0.24), pos: [0, 6.1, vz] });
     }
-    vipGroup.add(vipFoundation, vipHull, vipPlinth, vipGlass, vipBalconyDeck, vipRoofEave);
+    const vipSteelMesh = new THREE.Mesh(
+      mergeStaticParts(vipSteelParts) ?? makeBeveledCapGeo(14.8, 0.62, 26.4, 0.2),
+      steelBeamMat
+    );
+    vipGroup.add(vipConcreteMesh, vipHull, vipGlass, vipSteelMesh);
     vipGroup.position.copy(vipPos);
     vipGroup.quaternion.setFromUnitVectors(zForward, pitBoxFrame.tangent);
     freezeStatic(vipGroup);
+    markPerfCategory(vipGroup, 'buildings');
     group.add(vipGroup);
     buildingColliders.push({
       x: vipPos.x,
@@ -12672,11 +12853,19 @@ function buildThemeScenery(
   if (pressPos) {
     checker.registerFootprint(pressPos.x, pressPos.z, 11.5);
     const pressGroup = new THREE.Group();
-    const pressFoundation = new THREE.Mesh(
-      new THREE.BoxGeometry(13.8, 36.0, 20.8),
+    const pressConcreteGeo = mergeStaticParts([
+      { geo: new THREE.BoxGeometry(13.8, 36.0, 20.8), pos: [0, -18.0, 0] },
+      { geo: makeBeveledCapGeo(2.8, 0.32, 16.4, 0.08), pos: [-7.4, 3.6, 0] },
+      {
+        geo: new THREE.SphereGeometry(1.1, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.45),
+        pos: [1.5, 8.2, 4.5],
+        rot: [Math.PI * 0.72, 0, 0],
+      },
+    ]);
+    const pressConcreteMesh = new THREE.Mesh(
+      pressConcreteGeo ?? new THREE.BoxGeometry(13.8, 36.0, 20.8),
       concreteTrimMat
     );
-    pressFoundation.position.y = -18.0;
     const pressFacadeTex = createModernFacadeTexture('#1e293b', '#0f172a', '#38bdf8', isNight);
     pressFacadeTex.anisotropy = gd.anisotropy;
     anisoTextures.push(pressFacadeTex);
@@ -12687,21 +12876,16 @@ function buildThemeScenery(
     pressBody.position.y = 2.9;
     pressBody.castShadow = true;
     pressBody.receiveShadow = true;
-    const pressRoofEave = new THREE.Mesh(makeBeveledCapGeo(14.6, 0.65, 21.8, 0.2), steelBeamMat);
-    pressRoofEave.position.y = 7.45;
-    const pressMarquee = new THREE.Mesh(makeBeveledCapGeo(2.8, 0.32, 16.4, 0.08), concreteTrimMat);
-    pressMarquee.position.set(-7.4, 3.6, 0);
+    const pressSteelParts: { geo: THREE.BufferGeometry; pos: [number, number, number] }[] = [
+      { geo: makeBeveledCapGeo(14.6, 0.65, 21.8, 0.2), pos: [0, 7.45, 0] },
+    ];
     for (let pz = -8; pz <= 8; pz += 4) {
-      const fin = new THREE.Mesh(new THREE.BoxGeometry(13.45, 7.6, 0.32), steelBeamMat);
-      fin.position.set(0, 3.2, pz);
-      pressGroup.add(fin);
+      pressSteelParts.push({ geo: new THREE.BoxGeometry(13.45, 7.6, 0.32), pos: [0, 3.2, pz] });
     }
-    const pressDish = new THREE.Mesh(
-      new THREE.SphereGeometry(1.1, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.45),
-      concreteTrimMat
+    const pressSteelMesh = new THREE.Mesh(
+      mergeStaticParts(pressSteelParts) ?? makeBeveledCapGeo(14.6, 0.65, 21.8, 0.2),
+      steelBeamMat
     );
-    pressDish.position.set(1.5, 8.2, 4.5);
-    pressDish.rotation.x = Math.PI * 0.72;
     const pressSignTex = createSponsorBannerTexture(
       'IMPRENSA FIA',
       'CENTRO DE MÍDIA',
@@ -12722,10 +12906,11 @@ function buildThemeScenery(
       })
     );
     pressSign.position.set(-6.68, 5.6, 0);
-    pressGroup.add(pressFoundation, pressBody, pressRoofEave, pressMarquee, pressDish, pressSign);
+    pressGroup.add(pressConcreteMesh, pressBody, pressSteelMesh, pressSign);
     pressGroup.position.copy(pressPos);
     pressGroup.quaternion.setFromUnitVectors(zForward, pitBoxFrame.tangent);
     freezeStatic(pressGroup);
+    markPerfCategory(pressGroup, 'buildings');
     group.add(pressGroup);
     buildingColliders.push({
       x: pressPos.x,
@@ -12755,16 +12940,21 @@ function buildThemeScenery(
       new THREE.MeshStandardMaterial({ color: '#0284c7', roughness: 0.35 })
     );
     parcCanopy.position.y = 4.65;
+    const parcSteelParts: { geo: THREE.BufferGeometry; pos: [number, number, number] }[] = [];
     for (const px of [-4.8, 4.8]) {
       for (const pz of [-6.2, 6.2]) {
-        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 4.7, 8), steelBeamMat);
-        col.position.set(px, 2.25, pz);
-        parcGroup.add(col);
+        parcSteelParts.push({
+          geo: new THREE.CylinderGeometry(0.18, 0.22, 4.7, 8),
+          pos: [px, 2.25, pz],
+        });
       }
-      const truss = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.28, 13.8), steelBeamMat);
-      truss.position.set(px, 4.3, 0);
-      parcGroup.add(truss);
+      parcSteelParts.push({
+        geo: new THREE.BoxGeometry(0.24, 0.28, 13.8),
+        pos: [px, 4.3, 0],
+      });
     }
+    const parcSteelMesh = mergeStaticParts(parcSteelParts);
+    if (parcSteelMesh) parcGroup.add(new THREE.Mesh(parcSteelMesh, steelBeamMat));
     const parcTex = createSponsorBannerTexture(
       'PARC FERMÉ',
       'PESAGEM OFICIAL FIA',
@@ -12789,6 +12979,7 @@ function buildThemeScenery(
     parcGroup.position.copy(parcPos);
     parcGroup.quaternion.setFromUnitVectors(zForward, pitBoxFrame.tangent);
     freezeStatic(parcGroup);
+    markPerfCategory(parcGroup, 'buildings');
     group.add(parcGroup);
     buildingColliders.push({
       x: parcPos.x,
@@ -12845,17 +13036,17 @@ function buildThemeScenery(
       backdrop.position.set(1.35, 8.15, 0);
       podiumGroup.add(p2Block, p3Block, backdrop);
     }
-    for (const pzOff of [-3.8, 3.8]) {
-      const col = new THREE.Mesh(
-        new THREE.BoxGeometry(0.65, 22.0, 0.65),
-        steelBeamMat
-      );
-      col.position.set(0.85, -4.8, pzOff);
-      podiumGroup.add(col);
-    }
+    const podiumColsGeo = mergeStaticParts(
+      [-3.8, 3.8].map((pzOff) => ({
+        geo: new THREE.BoxGeometry(0.65, 22.0, 0.65),
+        pos: [0.85, -4.8, pzOff] as [number, number, number],
+      }))
+    );
+    if (podiumColsGeo) podiumGroup.add(new THREE.Mesh(podiumColsGeo, steelBeamMat));
     podiumGroup.position.copy(podiumPos);
     podiumGroup.quaternion.setFromUnitVectors(zForward, pitBoxFrame.tangent);
     freezeStatic(podiumGroup);
+    markPerfCategory(podiumGroup, 'buildings');
     group.add(podiumGroup);
   }
 
@@ -12904,6 +13095,7 @@ function buildThemeScenery(
     parkingLot.quaternion.setFromUnitVectors(zForward, gateTan);
     parkingLot.receiveShadow = true;
     freezeStatic(parkingLot);
+    markPerfCategory(parkingLot, 'buildings');
     group.add(parkingLot);
 
     const parkedCarColors = [
@@ -13024,6 +13216,7 @@ function buildThemeScenery(
       if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
       inst.computeBoundingSphere();
       freezeStatic(inst);
+      markPerfCategory(inst, 'buildings');
       group.add(inst);
     });
   }
@@ -13050,10 +13243,14 @@ function buildThemeScenery(
     const pillarH = Math.max(8.0, pillarTopY - pillarBottomY);
     const pillarCenterRelY = (pillarBottomY + pillarTopY) * 0.5 - archPos.y;
     const archGate = new THREE.Group();
-    const gatePillarL = new THREE.Mesh(new THREE.BoxGeometry(1.2, pillarH, 1.2), postMat);
-    gatePillarL.position.set(0, pillarCenterRelY, -6.5);
-    const gatePillarR = gatePillarL.clone();
-    gatePillarR.position.set(0, pillarCenterRelY, 6.5);
+    const archPillarsGeo = mergeStaticParts([
+      { geo: new THREE.BoxGeometry(1.2, pillarH, 1.2), pos: [0, pillarCenterRelY, -6.5] },
+      { geo: new THREE.BoxGeometry(1.2, pillarH, 1.2), pos: [0, pillarCenterRelY, 6.5] },
+    ]);
+    const archPillarsMesh = new THREE.Mesh(
+      archPillarsGeo ?? new THREE.BoxGeometry(1.2, pillarH, 1.2),
+      postMat
+    );
     const gateTex = createSponsorBannerTexture(
       themeId.toUpperCase(),
       'PORTÃO PRINCIPAL · F1',
@@ -13074,10 +13271,11 @@ function buildThemeScenery(
       })
     );
     gateBanner.position.set(0, 5.8, 0);
-    archGate.add(gatePillarL, gatePillarR, gateBanner);
+    archGate.add(archPillarsMesh, gateBanner);
     archGate.position.copy(archPos);
     archGate.quaternion.setFromUnitVectors(zForward, gateTan);
     freezeStatic(archGate);
+    markPerfCategory(archGate, 'buildings');
     group.add(archGate);
     buildingColliders.push({
       x: archPos.x,
@@ -13173,6 +13371,7 @@ function buildThemeScenery(
     jGroup.position.set(jx, jTerrainY, jz);
     jGroup.lookAt(pt.x, jTerrainY, pt.z);
     freezeStatic(jGroup);
+    markPerfCategory(jGroup, 'buildings');
     group.add(jGroup);
     buildingColliders.push({
       x: jx,
@@ -13309,6 +13508,8 @@ function buildThemeScenery(
         headInst.computeBoundingSphere();
         freezeStatic(poleInst);
         freezeStatic(headInst);
+        markPerfCategory(poleInst, 'buildings');
+        markPerfCategory(headInst, 'buildings');
         group.add(poleInst, headInst);
       }
 
@@ -13775,6 +13976,10 @@ function buildThemeScenery(
       const camPos = camera.position;
       for (let c = 0; c < fineDetailChunks.length; c++) {
         const chunk = fineDetailChunks[c];
+        if (PERF_FLAGS.noTrees && chunk.obj.userData?.perfCategory === 'trees') {
+          chunk.obj.visible = false;
+          continue;
+        }
         const maxD = chunk.maxDist * currentLodScale;
         chunk.obj.visible = camPos.distanceToSquared(chunk.center) <= maxD * maxD;
       }
@@ -13844,26 +14049,35 @@ function buildThemeScenery(
     // 3-Tier Distance LOD switching for instanced trees & palms (High near track, Medium mid-range, Low far)
     if (lodCamMoved && camera) {
       if (vegetationLodChunks.length > 0) {
-        const camPos = camera.position;
-        for (let c = 0; c < vegetationLodChunks.length; c++) {
-          const chunk = vegetationLodChunks[c];
-          const maxR = chunk.maxDist * currentLodScale + chunk.radius;
-          const dSq = camPos.distanceToSquared(chunk.center);
-          if (dSq > maxR * maxR) {
+        if (PERF_FLAGS.noTrees) {
+          for (let c = 0; c < vegetationLodChunks.length; c++) {
+            const chunk = vegetationLodChunks[c];
             for (let i = 0; i < chunk.highObjs.length; i++) chunk.highObjs[i].visible = false;
             for (let i = 0; i < chunk.medObjs.length; i++) chunk.medObjs[i].visible = false;
             for (let i = 0; i < chunk.lowObjs.length; i++) chunk.lowObjs[i].visible = false;
-          } else if (chunk.highObjs === chunk.lowObjs) {
-            for (let i = 0; i < chunk.lowObjs.length; i++) chunk.lowObjs[i].visible = true;
-          } else {
-            const highR = chunk.highDist * currentLodScale + chunk.radius;
-            const medR = chunk.medDist * currentLodScale + chunk.radius;
-            const showHigh = dSq <= highR * highR;
-            const showMed = !showHigh && dSq <= medR * medR;
-            const showLow = !showHigh && !showMed;
-            for (let i = 0; i < chunk.highObjs.length; i++) chunk.highObjs[i].visible = showHigh;
-            for (let i = 0; i < chunk.medObjs.length; i++) chunk.medObjs[i].visible = showMed;
-            for (let i = 0; i < chunk.lowObjs.length; i++) chunk.lowObjs[i].visible = showLow;
+          }
+        } else {
+          const camPos = camera.position;
+          for (let c = 0; c < vegetationLodChunks.length; c++) {
+            const chunk = vegetationLodChunks[c];
+            const maxR = chunk.maxDist * currentLodScale + chunk.radius;
+            const dSq = camPos.distanceToSquared(chunk.center);
+            if (dSq > maxR * maxR) {
+              for (let i = 0; i < chunk.highObjs.length; i++) chunk.highObjs[i].visible = false;
+              for (let i = 0; i < chunk.medObjs.length; i++) chunk.medObjs[i].visible = false;
+              for (let i = 0; i < chunk.lowObjs.length; i++) chunk.lowObjs[i].visible = false;
+            } else if (chunk.highObjs === chunk.lowObjs) {
+              for (let i = 0; i < chunk.lowObjs.length; i++) chunk.lowObjs[i].visible = true;
+            } else {
+              const highR = chunk.highDist * currentLodScale + chunk.radius;
+              const medR = chunk.medDist * currentLodScale + chunk.radius;
+              const showHigh = dSq <= highR * highR;
+              const showMed = !showHigh && dSq <= medR * medR;
+              const showLow = !showHigh && !showMed;
+              for (let i = 0; i < chunk.highObjs.length; i++) chunk.highObjs[i].visible = showHigh;
+              for (let i = 0; i < chunk.medObjs.length; i++) chunk.medObjs[i].visible = showMed;
+              for (let i = 0; i < chunk.lowObjs.length; i++) chunk.lowObjs[i].visible = showLow;
+            }
           }
         }
       }
@@ -13873,10 +14087,11 @@ function buildThemeScenery(
 
     // Update crowd bounce at ~30Hz with camera frustum & distance culling to eliminate off-screen CPU uploads
     const isFirstTick = lastAtmoTickSec < 0;
-    const canAnimateCrowd = gd.animateCrowd !== false;
+    const canAnimateCrowd = !PERF_FLAGS.noCrowd && gd.animateCrowd !== false;
     const shouldUpdateCrowd =
-      isFirstTick ||
-      (canAnimateCrowd && (timeSec < lastAtmoTickSec || timeSec - lastAtmoTickSec >= 0.032));
+      !PERF_FLAGS.noCrowd &&
+      (isFirstTick ||
+        (canAnimateCrowd && (timeSec < lastAtmoTickSec || timeSec - lastAtmoTickSec >= 0.032)));
     if (shouldUpdateCrowd && crowdBasePositions.length > 0) {
       lastAtmoTickSec = timeSec;
       const bounceAmp = 0.08 + celebrationLevel * 0.42;

@@ -12,6 +12,7 @@ import {
   RenderResolutionMetrics,
   GridSizePreference,
   AdvertisingLevel,
+  RainDropsSetting,
 } from '../types/game';
 import {
   getPresetCustomGraphics,
@@ -127,7 +128,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const gpuFallback = useMemo(() => detectGpuSummary(), []);
   const gpuName = renderMetrics?.gpuRendererName || gpuFallback;
   const isMobileEnv = Boolean(renderMetrics?.isMobile || isMobileTouchDevice());
-  const rawNormalizedQuality = normalizeGraphicsQuality(settings.graphicsQuality, 'medium');
+  const rawNormalizedQuality = normalizeGraphicsQuality(settings.graphicsQuality, 'auto');
   const normalizedQuality: GraphicsQuality =
     isMobileEnv && rawNormalizedQuality === 'ultra' ? 'high' : rawNormalizedQuality;
   const activePresetDefaults = useMemo(
@@ -214,9 +215,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </span>
           </div>
 
-          <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {(
               [
+                ['auto', 'Automática'],
                 ['very_low', 'Muito Baixo'],
                 ['low', 'Baixo'],
                 ['medium', 'Médio'],
@@ -259,6 +261,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 Ultra é exclusivo para computador — no celular o jogo mantém o perfil Alto leve automaticamente.
               </span>
             )}
+            {normalizedQuality === 'auto' &&
+              `Automática${renderMetrics?.activeProfileLabel ? ` (${renderMetrics.activeProfileLabel})` : ''}: detecta celular, tablet, GPU integrada ou dedicada, memória e núcleos da CPU para equilibrar fluidez e qualidade visual.`}
             {normalizedQuality === 'very_low' &&
               'Muito Baixo: foco máximo em FPS para Android e PCs leves. Sem sombras dinâmicas, texturas enxutas e escala otimizada.'}
             {normalizedQuality === 'low' &&
@@ -266,9 +270,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {normalizedQuality === 'medium' &&
               'Médio: equilíbrio ideal para PC e celular com sombras 1024px, normal maps, IBL calibrado e excelente fluidez.'}
             {normalizedQuality === 'high' &&
-              'Alto: sombras PCFSoft 2048px, texturas 1024px aniso 8x, IBL natural sem brilho estourado e alta densidade de pista.'}
+              'Alto: sombras 1024px seguindo o carro, texturas 1024px aniso 8x, IBL natural e alta densidade de pista sem SSAO.'}
             {normalizedQuality === 'ultra' &&
-              'Ultra (PC): sombras suaves seguindo o carro, bloom suave só em luzes, SSAO (GTAO), antialiasing MSAA, tone mapping ACES calibrado, carros com verniz e carbono acetinado, além de sombra de contato recortada.'}
+              'Ultra (PC): sombras suaves 2048px seguindo o carro, bloom em meia resolução, SSAO (GTAO) em meia resolução, antialiasing MSAA, tone mapping ACES calibrado e verniz no carro do jogador.'}
             {normalizedQuality === 'custom' &&
               'Manual: personalize individualmente sombras seguindo o carro, bloom, SSAO, antialiasing, tone mapping, verniz, carbono acetinado e sombra de contato.'}
           </div>
@@ -672,7 +676,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               ))}
             </div>
             <p className="text-[10.5px] text-slate-400 leading-snug">
-              Ajusta a escala interna suavemente em picos de carga para manter 60 FPS estáveis e restaura 100% quando estabilizar.
+              Se o FPS cair abaixo de 40 por 2s, reduz a escala em passos de 5% (mínimo 60%) e sobe devagar acima de 58 FPS.
+            </p>
+          </div>
+
+          {/* FPS Limit (30 / 60) */}
+          <div className="flex flex-col gap-1.5 pt-1">
+            <div className="flex items-center justify-between text-xs text-slate-200">
+              <span className="font-bold">Limite de FPS</span>
+              <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                {(settings.fpsLimit === 30 ? 30 : 60)} FPS
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {(
+                [
+                  [60, '60 FPS (Padrão)'],
+                  [30, '30 FPS (Estável / Economia)'],
+                ] as const
+              ).map(([limit, label]) => {
+                const activeLimit = (settings.fpsLimit === 30 ? 30 : 60) === limit;
+                return (
+                  <button
+                    key={limit}
+                    type="button"
+                    onClick={() => onUpdateSettings({ fpsLimit: limit })}
+                    className={`min-h-[38px] px-2 py-1.5 rounded-lg text-[11px] font-bold border transition-colors ${
+                      activeLimit
+                        ? 'bg-amber-400 text-slate-950 border-amber-300 font-extrabold'
+                        : 'bg-slate-900 text-slate-400 border-white/10 hover:text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[10.5px] text-slate-400 leading-snug">
+              Trava a taxa máxima em 30 ou 60 FPS para evitar aquecimento e quedas bruscas em celulares ou notebooks.
             </p>
           </div>
 
@@ -922,6 +963,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className={`min-h-[38px] px-2 py-1 rounded-lg text-xs font-bold border transition-colors ${
                     (settings.advertisingLevel ?? 'high') === lvl
                       ? 'bg-emerald-400 text-slate-950 border-emerald-300 font-extrabold'
+                      : 'bg-slate-900 text-slate-300 border-white/10 hover:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="h-px bg-white/10 my-0.5" />
+
+          <div className="flex flex-col gap-2 text-xs text-slate-200">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-col gap-0.5">
+                <span className="text-xs sm:text-sm font-bold text-sky-300">
+                  Gotas na tela (Chuva na Lente / Viseira)
+                </span>
+                <span className="text-[11px] text-slate-400">
+                  Gotas dinâmicas com vento e limpador no cockpit/capô em corridas com chuva.
+                </span>
+              </div>
+              <span className="text-[10.5px] font-mono text-slate-400 shrink-0">
+                {(settings.rainDropsOnScreen ?? 'high') === 'off'
+                  ? 'Desligado'
+                  : (settings.rainDropsOnScreen ?? 'high') === 'low'
+                  ? 'Baixo'
+                  : 'Alto'}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  ['off', 'Desligado'],
+                  ['low', 'Baixo'],
+                  ['high', 'Alto'],
+                ] as [RainDropsSetting, string][]
+              ).map(([lvl, label]) => (
+                <button
+                  key={lvl}
+                  type="button"
+                  onClick={() => onUpdateSettings({ rainDropsOnScreen: lvl })}
+                  className={`min-h-[38px] px-2 py-1 rounded-lg text-xs font-bold border transition-colors ${
+                    (settings.rainDropsOnScreen ?? 'high') === lvl
+                      ? 'bg-sky-400 text-slate-950 border-sky-300 font-extrabold'
                       : 'bg-slate-900 text-slate-300 border-white/10 hover:text-white'
                   }`}
                 >

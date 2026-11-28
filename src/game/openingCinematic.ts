@@ -15,7 +15,7 @@ import {
 } from './sceneryArchitecture';
 import { CharacterDef } from '../types/game';
 
-export const OPENING_CINEMATIC_DURATION_SEC = 28;
+export const OPENING_CINEMATIC_DURATION_SEC = 29;
 
 export interface OpeningMirrorRect {
   left: number;
@@ -49,11 +49,13 @@ export interface OpeningFrameState {
   phase: OpeningPhaseId;
   isFirstPerson: boolean;
   showRearview: boolean;
-  wiperPhase: number;
+  isSennaCloseup: boolean;
+  showCloseupDof: boolean;
   fadeAlpha: number;
   showLogo: boolean;
   finished: boolean;
   cameraSpeedKmh: number;
+  speedRatio: number;
   buffetIntensity: number;
 }
 
@@ -260,7 +262,7 @@ function buildWetRibbonTrack(
   maxAnisotropy: number
 ): {
   trackGroup: THREE.Group;
-  wetAsphaltMat: THREE.MeshPhysicalMaterial;
+  wetAsphaltMat: THREE.MeshStandardMaterial;
   extraTextures: THREE.Texture[];
 } {
   const trackGroup = new THREE.Group();
@@ -384,15 +386,13 @@ function buildWetRibbonTrack(
   roadGeo.setAttribute('uv', new THREE.Float32BufferAttribute(roadUvs, 2));
   roadGeo.setIndex(roadIndices);
 
-  const wetAsphaltMat = new THREE.MeshPhysicalMaterial({
+  const wetAsphaltMat = new THREE.MeshStandardMaterial({
     color: '#1c2430',
     map: maps.colorMap,
     roughnessMap: maps.roughnessMap,
-    roughness: 0.12,
+    roughness: 0.14,
     metalness: 0.36,
-    clearcoat: 0.96,
-    clearcoatRoughness: 0.07,
-    envMapIntensity: 1.95,
+    envMapIntensity: 1.85,
   });
   const roadMesh = new THREE.Mesh(roadGeo, wetAsphaltMat);
   roadMesh.receiveShadow = false;
@@ -504,9 +504,10 @@ function getCarCharacterById(id: string, fallbackIndex: number): CharacterDef {
 export function buildOpeningCinematicWorld(
   scene: THREE.Scene,
   renderer: THREE.WebGLRenderer,
-  options: { isMobile: boolean }
+  options: { isMobile: boolean; isHighProfile?: boolean }
 ): OpeningCinematicWorld {
   const { isMobile } = options;
+  const isHighProfile = !isMobile && Boolean(options.isHighProfile);
   const root = new THREE.Group();
   root.name = 'opening_cinematic_root';
 
@@ -552,15 +553,15 @@ export function buildOpeningCinematicWorld(
     : ['silver_f1_26', 'brasil_f1_26', 'papaya_f1_26', 'rosso_f1_26'];
 
   const carDefs: { id: string; def: CharacterDef; isMcLaren: boolean; isCameraCar: boolean; startS: number; startLat: number }[] = [
-    { id: 'mclaren', def: mclarenDef, isMcLaren: true, isCameraCar: false, startS: 0.009, startLat: -1.6 },
-    { id: 'cam_car', def: camCarDef, isMcLaren: false, isCameraCar: true, startS: 0.049, startLat: 0.1 },
+    { id: 'mclaren', def: mclarenDef, isMcLaren: true, isCameraCar: false, startS: 0.012, startLat: -1.55 },
+    { id: 'cam_car', def: camCarDef, isMcLaren: false, isCameraCar: true, startS: 0.062, startLat: -1.05 },
     ...rivalIds.map((rid, idx) => ({
       id: `rival_${idx}`,
       def: getCarCharacterById(rid, idx + 1),
       isMcLaren: false,
       isCameraCar: false,
-      startS: 0.030 + idx * 0.0078,
-      startLat: idx % 2 === 0 ? 2.2 : -2.25,
+      startS: 0.028 + idx * 0.0068,
+      startLat: idx % 2 === 0 ? 1.9 : -2.2,
     })),
   ];
 
@@ -700,8 +701,10 @@ export function buildOpeningCinematicWorld(
 
   let elapsedSec = 0;
   let lastPhase: OpeningPhaseId | null = null;
+  let lastSubShot: string = '';
   let camPosInitialized = false;
   let buffetShake = 0;
+  let sennaHeadLookBlend = 0;
 
   // Module/instance reusable vectors (zero GC in loop)
   const _up = new THREE.Vector3(0, 1, 0);
@@ -709,6 +712,8 @@ export function buildOpeningCinematicWorld(
   const _tan = new THREE.Vector3();
   const _aheadTan = new THREE.Vector3();
   const _fwd = new THREE.Vector3();
+  const _mclFwd = new THREE.Vector3();
+  const _mclRight = new THREE.Vector3();
   const _pos = new THREE.Vector3();
   const _look = new THREE.Vector3();
   const _camTarget = new THREE.Vector3();
@@ -716,6 +721,7 @@ export function buildOpeningCinematicWorld(
   const _camCurrentLook = new THREE.Vector3();
   const _rearWheelWorld = new THREE.Vector3();
   const _floorSparkWorld = new THREE.Vector3();
+  const _sennaHeadWorld = new THREE.Vector3();
   const _pt = new THREE.Vector3();
 
   const wrapDeltaS = (fromS: number, toS: number): number => {
@@ -725,16 +731,15 @@ export function buildOpeningCinematicWorld(
     return ds;
   };
 
-  // Real longitudinal/lateral vehicle physics + slipstream + suspension ODE
+  // Real longitudinal/lateral vehicle physics + slipstream + suspension ODE + deterministic pairing sync
   const stepVehiclePhysics = (t: number, dt: number) => {
     const baseCruiseMps = 62.5; // ~225 km/h wet pace
 
-    // Compute desired pace & lateral racing line for each car based on cinematic narrative
-    for (let cIdx = 0; cIdx < cars.length; cIdx++) {
+    // 1. Update camCar & rivals first so McLaren can compute deterministic pairing relative to camCar
+    for (let cIdx = 1; cIdx < cars.length; cIdx++) {
       const entry = cars[cIdx];
       const p = entry.phys;
 
-      // Track curvature ahead (drives braking into corners, lateral G roll, and slip angle)
       _tan.copy(curve.getTangentAt(p.s)).normalize();
       _aheadTan.copy(curve.getTangentAt((p.s + 0.012) % 1)).normalize();
       const curvature = _tan.x * _aheadTan.z - _tan.z * _aheadTan.x;
@@ -744,88 +749,47 @@ export function buildOpeningCinematicWorld(
       let desiredSpeed = baseCruiseMps * cornerSpeedFactor;
       let desiredLat = p.lat;
 
-      if (entry.isMcLaren) {
-        // McLaren surges from behind pack with slipstream drafts, overtakes rivals 10..15s, passes camCar 18..21s, pulls away 22..28s
-        const surgeStage1 = THREE.MathUtils.smoothstep(t, 8.8, 14.8);
-        const surgeStage2 = THREE.MathUtils.smoothstep(t, 15.0, 21.5);
-        const escapeStage = THREE.MathUtils.smoothstep(t, 21.4, 27.5);
-        desiredSpeed =
-          (baseCruiseMps + surgeStage1 * 12.5 + surgeStage2 * 9.5 + escapeStage * 11.0) *
-          (1 - THREE.MathUtils.clamp(absCurv * 0.72, 0, 0.14));
-
-        if (t < 9.5) {
-          desiredLat = -1.6 + Math.sin(t * 0.75) * 0.75;
-        } else if (t < 15.2) {
-          const k = (t - 9.5) / 5.7;
-          desiredLat = Math.sin(k * Math.PI * 3.1) * 3.15;
-        } else if (t < 22.0) {
-          desiredLat =
-            camCar.phys.lat +
-            THREE.MathUtils.smoothstep(t, 15.5, 17.6) * 3.15 -
-            THREE.MathUtils.smoothstep(t, 20.1, 21.9) * 2.3;
-        } else {
-          desiredLat = Math.sin(t * 0.45) * 0.7;
-        }
-      } else if (entry.isCameraCar) {
-        const pushPhase =
-          THREE.MathUtils.smoothstep(t, 17.5, 19.8) * 5.0 -
-          THREE.MathUtils.smoothstep(t, 20.0, 22.2) * 8.5;
-        desiredSpeed = (baseCruiseMps + 1.8 + pushPhase) * cornerSpeedFactor;
-        desiredLat =
-          Math.sin(t * 0.52) * 0.85 -
-          THREE.MathUtils.smoothstep(t, 16.4, 19.2) * 1.45 +
-          THREE.MathUtils.smoothstep(t, 19.9, 22.0) * 0.75;
+      if (entry.isCameraCar) {
+        // Gentle pace + driver tries to keep up when Senna launches at 21.1s+
+        const pairingBoost = THREE.MathUtils.smoothstep(t, 17.0, 18.2) * 3.5;
+        const chasePush = THREE.MathUtils.smoothstep(t, 21.1, 22.8) * 8.5;
+        desiredSpeed = (baseCruiseMps + 1.5 + pairingBoost + chasePush) * cornerSpeedFactor;
+        // Stay cleanly left-of-center (-1.05m) during Scene 4 so Senna has clean 2.0m room on right
+        const gentleWeave = Math.sin(t * 0.45) * 0.35 * (1 - THREE.MathUtils.smoothstep(t, 14.5, 16.5));
+        desiredLat = -1.05 + gentleWeave;
       } else {
+        // Rivals stay behind camCar throughout Scene 3 so McLaren passes them cleanly without reaching camCar yet
         const rIdx = Math.max(0, cIdx - 2);
-        const baseLats = [2.25, -2.35, 2.55, -2.0];
-        const packSpread = (rIdx - 1.5) * 0.4;
-        desiredSpeed = (baseCruiseMps - 0.6 + packSpread) * cornerSpeedFactor;
+        const baseLats = [2.05, -2.25, 2.35, -1.95];
+        const packSpread = (rIdx - 1.5) * 0.45;
+        desiredSpeed = (baseCruiseMps - 2.6 + packSpread) * cornerSpeedFactor;
         desiredLat =
-          baseLats[rIdx % baseLats.length] + Math.sin(t * 0.62 + rIdx * 1.65) * 0.65;
+          baseLats[rIdx % baseLats.length] + Math.sin(t * 0.62 + rIdx * 1.65) * 0.55;
       }
 
-      // Slipstream wake detection: check if a car is 8m..34m directly ahead in similar lateral lane
       let draft = 0;
       for (let oIdx = 0; oIdx < cars.length; oIdx++) {
         if (oIdx === cIdx) continue;
         const other = cars[oIdx];
         const ds = wrapDeltaS(p.s, other.phys.s);
         const gapM = ds * trackLength;
-        if (gapM > 5 && gapM < 36 && Math.abs(p.lat - other.phys.lat) < 2.2) {
-          draft = Math.max(draft, 1 - (gapM - 5) / 31);
+        if (gapM > 5 && gapM < 34 && Math.abs(p.lat - other.phys.lat) < 2.2) {
+          draft = Math.max(draft, 1 - (gapM - 5) / 29);
         }
       }
       p.draftBoost = THREE.MathUtils.damp(p.draftBoost, draft, 6, dt);
-      desiredSpeed += p.draftBoost * (entry.isMcLaren ? 5.2 : 2.1);
+      desiredSpeed += p.draftBoost * 1.8;
 
-      // Longitudinal force integration (engine thrust vs aerodynamic drag + wet rolling resistance)
       const speedErr = desiredSpeed - p.speedMps;
-      const maxAccel = entry.isMcLaren ? 18.5 : 14.5;
-      const maxBrake = -24.0;
-      const rawAccel = THREE.MathUtils.clamp(speedErr * 2.2, maxBrake, maxAccel);
+      const rawAccel = THREE.MathUtils.clamp(speedErr * 2.2, -24.0, 15.0);
       p.accelMps2 = THREE.MathUtils.damp(p.accelMps2, rawAccel, 7.5, dt);
-      p.speedMps = THREE.MathUtils.clamp(p.speedMps + p.accelMps2 * dt, 38, 94);
-
-      // Braking intensity & glowing brake discs
-      const brakingTarget = p.accelMps2 < -1.8 ? THREE.MathUtils.clamp((-p.accelMps2 - 1.5) / 14, 0, 1) : 0;
-      p.brakeIntensity = THREE.MathUtils.damp(p.brakeIntensity, brakingTarget, 10, dt);
-      p.brakeTemp = THREE.MathUtils.clamp(
-        p.brakeTemp + p.brakeIntensity * 420 * dt - (p.speedMps * 0.75 + 25) * dt,
-        160,
-        920
-      );
-
-      // Advance along track spline
+      p.speedMps = THREE.MathUtils.clamp(p.speedMps + p.accelMps2 * dt, 38, 86);
       p.s = ((p.s + (p.speedMps * dt) / trackLength) % 1 + 1) % 1;
 
-      // Lateral spring-damper lane tracking + wet tire slip physics
-      const latStiffness = entry.isMcLaren ? 19.5 : 14.0;
-      const latDamping = entry.isMcLaren ? 6.8 : 6.0;
-      const latAcc = -latStiffness * (p.lat - desiredLat) - latDamping * p.latVel;
+      const latAcc = -14.0 * (p.lat - desiredLat) - 6.0 * p.latVel;
       p.latVel += latAcc * dt;
-      p.lat = THREE.MathUtils.clamp(p.lat + p.latVel * dt, -5.6, 5.6);
+      p.lat = THREE.MathUtils.clamp(p.lat + p.latVel * dt, -5.4, 5.4);
 
-      // Wet cornering slip angle & realistic counter-steer
       const lateralG = (p.speedMps * p.speedMps * curvature) / 68 + p.latVel * 0.28;
       const wetSlipTarget = THREE.MathUtils.clamp(
         -lateralG * 0.042 + Math.sin(t * 9.5 + cIdx) * 0.012 * Math.min(1, absCurv * 6),
@@ -838,15 +802,11 @@ export function buildOpeningCinematicWorld(
         -0.44,
         0.44
       );
-
-      // Curb rumble impulse when wheels touch outer edges (|lat| > 4.2m) or wet road micro-bumps
-      const onCurb = Math.abs(p.lat) > 4.25 ? 1 : 0;
-      p.curbHit = THREE.MathUtils.damp(p.curbHit, onCurb, 16, dt);
+      p.curbHit = THREE.MathUtils.damp(p.curbHit, Math.abs(p.lat) > 4.25 ? 1 : 0, 16, dt);
       const roadBump =
         Math.sin(p.s * trackLength * 0.36 + cIdx) * 0.008 +
-        (onCurb ? Math.sin(p.s * trackLength * 2.4) * 0.022 : 0);
+        (p.curbHit > 0.5 ? Math.sin(p.s * trackLength * 2.4) * 0.022 : 0);
 
-      // 3-DOF Spring-Damper Suspension (Pitch, Roll, Heave)
       const targetPitch = THREE.MathUtils.clamp(-p.accelMps2 * 0.0032, -0.055, 0.048);
       const targetRoll = THREE.MathUtils.clamp(-lateralG * 0.028, -0.065, 0.065);
       const targetHeave = roadBump - Math.min(0.022, (p.speedMps - 50) * 0.0004);
@@ -854,20 +814,172 @@ export function buildOpeningCinematicWorld(
       const roll = stepSpring(p.rollSpring, targetRoll, 130, 16, dt);
       const heave = stepSpring(p.heaveSpring, targetHeave, 185, 19, dt);
 
-      // Realistic 7-speed F1 RPM curve
       const kmh = p.speedMps * 3.6;
       const newGear = THREE.MathUtils.clamp(Math.floor((kmh - 70) / 36) + 2, 2, 7);
       p.gear = newGear;
       const gearMinKmh = (newGear - 2) * 36 + 70;
       const gearProgress = THREE.MathUtils.clamp((kmh - gearMinKmh) / 40, 0.25, 1.0);
-      const targetRpm = 8400 + gearProgress * 4900;
-      p.rpm = THREE.MathUtils.damp(p.rpm, targetRpm, 14, dt);
+      p.rpm = THREE.MathUtils.damp(p.rpm, 8400 + gearProgress * 4900, 14, dt);
 
-      // Sync 3D chassis transform with track frame + yaw slip angle
+      const brakingTarget = p.accelMps2 < -1.8 ? THREE.MathUtils.clamp((-p.accelMps2 - 1.5) / 14, 0, 1) : 0;
+      p.brakeIntensity = THREE.MathUtils.damp(p.brakeIntensity, brakingTarget, 10, dt);
+      p.brakeTemp = THREE.MathUtils.clamp(
+        p.brakeTemp + p.brakeIntensity * 420 * dt - (p.speedMps * 0.75 + 25) * dt,
+        160,
+        920
+      );
+
       _pt.copy(curve.getPointAt(p.s));
       _tan.copy(curve.getTangentAt(p.s)).normalize();
       _right.crossVectors(_tan, _up).normalize();
+      _pos.copy(_pt).addScaledVector(_right, p.lat);
+      entry.mesh.root.position.copy(_pos);
+      _look.copy(_pos).add(_tan);
+      entry.mesh.root.lookAt(_look);
+      entry.mesh.root.rotateY(p.yawSlipRad);
 
+      updateCarVisuals(entry.mesh, p.steerAngle, p.speedMps, p.brakeIntensity > 0.25, dt, {
+        rpm: p.rpm,
+        suspensionPitch: pitch,
+        suspensionRoll: roll,
+        suspensionHeave: heave,
+        brakeIntensity: p.brakeIntensity,
+        brakeTemp: p.brakeTemp,
+        driverMode: 'race',
+        animProgress: 1,
+      });
+    }
+
+    // 2. Deterministic synchronization for Senna's McLaren relative to camCar & pack
+    {
+      const entry = mclarenCar;
+      const p = entry.phys;
+
+      _tan.copy(curve.getTangentAt(p.s)).normalize();
+      _aheadTan.copy(curve.getTangentAt((p.s + 0.012) % 1)).normalize();
+      const curvature = _tan.x * _aheadTan.z - _tan.z * _aheadTan.x;
+      const absCurv = Math.abs(curvature);
+      const cornerSpeedFactor = 1 - THREE.MathUtils.clamp(absCurv * 0.72, 0, 0.14);
+
+      const gapBehindCamM = wrapDeltaS(p.s, camCar.phys.s) * trackLength;
+      let desiredSpeed = baseCruiseMps * cornerSpeedFactor;
+      let desiredLat = p.lat;
+      let noseLiftOffset = 0;
+
+      if (t < 9.5) {
+        // Scenes 1 & 2: stays behind pack building momentum
+        desiredSpeed = (baseCruiseMps + THREE.MathUtils.smoothstep(t, 6.5, 9.5) * 6.5) * cornerSpeedFactor;
+        desiredLat = -1.55 + Math.sin(t * 0.75) * 0.65;
+      } else if (t < 15.0) {
+        // Scene 3: overtakes rival cars cleanly, WITHOUT passing camCar (remains >= 16m behind camCar)
+        const targetGapM = THREE.MathUtils.lerp(42.0, 17.0, THREE.MathUtils.clamp((t - 9.5) / 5.5, 0, 1));
+        const gapErrM = gapBehindCamM - targetGapM;
+        desiredSpeed = camCar.phys.speedMps + THREE.MathUtils.clamp(gapErrM * 0.75, -6.0, 13.5);
+        const weavePhase = (t - 9.5) / 5.5;
+        desiredLat = Math.sin(weavePhase * Math.PI * 2.6) * 2.85;
+      } else if (t < 17.5) {
+        // Scene 4a (15..17.5s): McLaren approaches from rearview/right side closing gap smoothly to 0m
+        const kClose = THREE.MathUtils.smoothstep(t, 15.0, 17.5);
+        const targetGapM = THREE.MathUtils.lerp(17.0, 0.0, kClose);
+        const gapErrM = gapBehindCamM - targetGapM;
+        desiredSpeed = camCar.phys.speedMps + THREE.MathUtils.clamp(gapErrM * 1.45, -2.5, 16.0);
+        const approachLat = camCar.phys.lat + THREE.MathUtils.lerp(2.75, 2.02, kClose);
+        desiredLat = THREE.MathUtils.clamp(approachLat, -4.6, 4.6);
+      } else if (t < 21.1) {
+        // Scene 4b (17.5..21.1s, ~3.6s): EXACT side-by-side pairing (~2.0m lateral gap, matched speed)
+        const sideMicroFloat = Math.sin((t - 17.5) * 2.1) * 0.14;
+        const gapErrM = gapBehindCamM - sideMicroFloat;
+        desiredSpeed = camCar.phys.speedMps + THREE.MathUtils.clamp(gapErrM * 2.6, -5.0, 5.0);
+        desiredLat = THREE.MathUtils.clamp(camCar.phys.lat + 2.02, -4.6, 4.6);
+      } else {
+        // Scene 4c (21.1..24.0s) & Scene 5 (24.0..29.0s): Explosive launch surge & pull-away!
+        const launchT = THREE.MathUtils.smoothstep(t, 21.1, 22.1);
+        const escapeT = THREE.MathUtils.smoothstep(t, 22.1, 26.5);
+        desiredSpeed =
+          camCar.phys.speedMps + 14.5 * launchT + 14.0 * escapeT;
+        desiredLat = THREE.MathUtils.lerp(
+          camCar.phys.lat + 2.02,
+          0.15 + Math.sin(t * 0.45) * 0.45,
+          THREE.MathUtils.smoothstep(t, 22.2, 25.0)
+        );
+        // Subtle aerodynamic nose-lift during initial explosive acceleration burst (21.1..23.5s)
+        const noseCurve =
+          THREE.MathUtils.smoothstep(t, 21.1, 21.45) *
+          (1 - THREE.MathUtils.smoothstep(t, 22.6, 23.9));
+        noseLiftOffset = -0.028 * noseCurve;
+      }
+
+      const speedErr = desiredSpeed - p.speedMps;
+      const maxAccel = t >= 21.1 ? 26.0 : 19.5;
+      const rawAccel = THREE.MathUtils.clamp(speedErr * (t >= 17.5 && t < 21.1 ? 4.2 : 2.8), -22.0, maxAccel);
+      p.accelMps2 = THREE.MathUtils.damp(p.accelMps2, rawAccel, t >= 21.1 ? 11.0 : 8.5, dt);
+      p.speedMps = THREE.MathUtils.clamp(p.speedMps + p.accelMps2 * dt, 40, 99);
+      p.s = ((p.s + (p.speedMps * dt) / trackLength) % 1 + 1) % 1;
+
+      // Hard safety guard in Scene 3 so McLaren strictly never passes camCar before 15.0s
+      if (t < 15.0) {
+        const postGapM = wrapDeltaS(p.s, camCar.phys.s) * trackLength;
+        if (postGapM < 15.5) {
+          p.s = ((camCar.phys.s - 15.5 / trackLength) % 1 + 1) % 1;
+          p.speedMps = Math.min(p.speedMps, camCar.phys.speedMps + 1.5);
+        }
+      } else if (t >= 17.5 && t < 21.1) {
+        // Lock longitudinal sync gently during the 3.6s side-by-side eye-contact sequence
+        const postGapM = wrapDeltaS(p.s, camCar.phys.s) * trackLength;
+        if (Math.abs(postGapM) > 0.35) {
+          const correction = THREE.MathUtils.clamp(postGapM * 0.25, -0.35, 0.35);
+          p.s = ((p.s + correction / trackLength) % 1 + 1) % 1;
+        }
+      }
+
+      const latStiffness = t >= 17.0 && t < 21.5 ? 24.0 : 19.5;
+      const latAcc = -latStiffness * (p.lat - desiredLat) - 7.2 * p.latVel;
+      p.latVel += latAcc * dt;
+      p.lat = THREE.MathUtils.clamp(p.lat + p.latVel * dt, -5.2, 5.2);
+
+      const lateralG = (p.speedMps * p.speedMps * curvature) / 68 + p.latVel * 0.28;
+      const wetSlipTarget = THREE.MathUtils.clamp(
+        -lateralG * 0.036 + Math.sin(t * 9.5) * 0.01 * Math.min(1, absCurv * 6),
+        -0.12,
+        0.12
+      );
+      p.yawSlipRad = THREE.MathUtils.damp(p.yawSlipRad, wetSlipTarget, 9, dt);
+      p.steerAngle = THREE.MathUtils.clamp(
+        curvature * 4.2 + p.latVel * 0.065 - p.yawSlipRad * 0.85,
+        -0.44,
+        0.44
+      );
+      p.curbHit = THREE.MathUtils.damp(p.curbHit, Math.abs(p.lat) > 4.25 ? 1 : 0, 16, dt);
+      const roadBump =
+        Math.sin(p.s * trackLength * 0.36) * 0.008 +
+        (p.curbHit > 0.5 ? Math.sin(p.s * trackLength * 2.4) * 0.02 : 0);
+
+      const targetPitch =
+        THREE.MathUtils.clamp(-p.accelMps2 * 0.0034 + noseLiftOffset, -0.072, 0.048);
+      const targetRoll = THREE.MathUtils.clamp(-lateralG * 0.026, -0.06, 0.06);
+      const targetHeave = roadBump - Math.min(0.022, (p.speedMps - 50) * 0.0004);
+      const pitch = stepSpring(p.pitchSpring, targetPitch, 115, 15, dt);
+      const roll = stepSpring(p.rollSpring, targetRoll, 130, 16, dt);
+      const heave = stepSpring(p.heaveSpring, targetHeave, 185, 19, dt);
+
+      const kmh = p.speedMps * 3.6;
+      const newGear = THREE.MathUtils.clamp(Math.floor((kmh - 70) / 36) + 2, 2, 7);
+      p.gear = newGear;
+      const gearMinKmh = (newGear - 2) * 36 + 70;
+      const gearProgress = THREE.MathUtils.clamp((kmh - gearMinKmh) / 40, 0.25, 1.0);
+      p.rpm = THREE.MathUtils.damp(p.rpm, 8600 + gearProgress * 5100, 15, dt);
+
+      const brakingTarget = p.accelMps2 < -1.8 ? THREE.MathUtils.clamp((-p.accelMps2 - 1.5) / 14, 0, 1) : 0;
+      p.brakeIntensity = THREE.MathUtils.damp(p.brakeIntensity, brakingTarget, 10, dt);
+      p.brakeTemp = THREE.MathUtils.clamp(
+        p.brakeTemp + p.brakeIntensity * 420 * dt - (p.speedMps * 0.75 + 25) * dt,
+        160,
+        920
+      );
+
+      _pt.copy(curve.getPointAt(p.s));
+      _tan.copy(curve.getTangentAt(p.s)).normalize();
+      _right.crossVectors(_tan, _up).normalize();
       _pos.copy(_pt).addScaledVector(_right, p.lat);
       entry.mesh.root.position.copy(_pos);
       _look.copy(_pos).add(_tan);
@@ -885,23 +997,53 @@ export function buildOpeningCinematicWorld(
         animProgress: 1,
       });
 
-      // Emit velocity-scaled wet rooster-tail spray + puddle surges
+      // Senna helmet head turn toward camCar (on McLaren's left = +Y rotation) during close-up & eye contact (18.6..21.15s)
+      const headLookTarget =
+        t >= 18.6 && t < 21.15
+          ? THREE.MathUtils.smoothstep(t, 18.75, 19.35) *
+            (1 - THREE.MathUtils.smoothstep(t, 20.85, 21.15))
+          : 0;
+      sennaHeadLookBlend = THREE.MathUtils.damp(sennaHeadLookBlend, headLookTarget, 12, dt);
+      if (sennaHeadLookBlend > 0.002) {
+        entry.mesh.headGroup.rotation.y = THREE.MathUtils.lerp(
+          entry.mesh.headGroup.rotation.y,
+          0.62,
+          sennaHeadLookBlend
+        );
+      }
+    }
+
+    // 3. Emit velocity-scaled wet rooster-tail spray + heavy launch spray + titanium sparks
+    for (let cIdx = 0; cIdx < cars.length; cIdx++) {
+      const entry = cars[cIdx];
+      const p = entry.phys;
+      _pt.copy(curve.getPointAt(p.s));
+      _tan.copy(curve.getTangentAt(p.s)).normalize();
+      _pos.copy(entry.mesh.root.position);
+
+      const mclLaunchBoost =
+        entry.isMcLaren && t >= 21.1 ? 1.0 + THREE.MathUtils.smoothstep(t, 21.1, 21.8) * 1.45 : 1.0;
       const puddleZone = Math.sin(p.s * Math.PI * 14) > 0.55 ? 1.55 : 1.0;
-      const speedFactor = THREE.MathUtils.clamp((p.speedMps - 40) / 42, 0.4, 1.35);
-      const spawnCount = isMobile ? 2 : Math.round(3 + puddleZone * 2);
+      const speedFactor = THREE.MathUtils.clamp((p.speedMps - 40) / 42, 0.4, 1.45);
+      const spawnCount = isMobile
+        ? entry.isMcLaren && t >= 21.1
+          ? 4
+          : 2
+        : Math.round((3 + puddleZone * 2) * mclLaunchBoost);
+
       for (let k = 0; k < spawnCount; k++) {
         const idx = entry.sprayCursor;
         entry.sprayCursor = (entry.sprayCursor + 1) % sprayPerCar;
         const sideWheel = k % 2 === 0 ? entry.mesh.wheelRearLeft : entry.mesh.wheelRearRight;
         sideWheel.getWorldPosition(_rearWheelWorld);
         const p3 = idx * 3;
-        entry.sprayPositions[p3] = _rearWheelWorld.x - _tan.x * 0.72 + (Math.random() - 0.5) * 0.48;
-        entry.sprayPositions[p3 + 1] = _rearWheelWorld.y + 0.14 + Math.random() * 0.24;
-        entry.sprayPositions[p3 + 2] = _rearWheelWorld.z - _tan.z * 0.72 + (Math.random() - 0.5) * 0.48;
-        entry.sprayVel[p3] = -_tan.x * (p.speedMps * 0.24 * speedFactor) + (Math.random() - 0.5) * 3.6;
-        entry.sprayVel[p3 + 1] = (2.8 + Math.random() * 3.4) * puddleZone * speedFactor;
-        entry.sprayVel[p3 + 2] = -_tan.z * (p.speedMps * 0.24 * speedFactor) + (Math.random() - 0.5) * 3.6;
-        entry.sprayLife[idx] = (0.58 + Math.random() * 0.42) * puddleZone;
+        entry.sprayPositions[p3] = _rearWheelWorld.x - _tan.x * 0.72 + (Math.random() - 0.5) * 0.52;
+        entry.sprayPositions[p3 + 1] = _rearWheelWorld.y + 0.14 + Math.random() * 0.28;
+        entry.sprayPositions[p3 + 2] = _rearWheelWorld.z - _tan.z * 0.72 + (Math.random() - 0.5) * 0.52;
+        entry.sprayVel[p3] = -_tan.x * (p.speedMps * 0.26 * speedFactor * mclLaunchBoost) + (Math.random() - 0.5) * 3.8;
+        entry.sprayVel[p3 + 1] = (2.8 + Math.random() * 3.6) * puddleZone * speedFactor * Math.min(1.65, mclLaunchBoost);
+        entry.sprayVel[p3 + 2] = -_tan.z * (p.speedMps * 0.26 * speedFactor * mclLaunchBoost) + (Math.random() - 0.5) * 3.8;
+        entry.sprayLife[idx] = (0.58 + Math.random() * 0.46) * puddleZone;
       }
 
       for (let i = 0; i < sprayPerCar; i++) {
@@ -919,9 +1061,10 @@ export function buildOpeningCinematicWorld(
       }
       (entry.sprayGeo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
 
-      // Titanium skid-block sparks under high downforce compression or curb strike
       const sparkChance =
-        (p.speedMps > 69 ? 0.35 : 0.08) + p.curbHit * 0.65 + (entry.isMcLaren && t > 11 ? 0.25 : 0);
+        (p.speedMps > 69 ? 0.35 : 0.08) +
+        p.curbHit * 0.65 +
+        (entry.isMcLaren && t >= 21.1 ? 0.55 : entry.isMcLaren && t > 11 ? 0.22 : 0);
       if (Math.random() < sparkChance) {
         const sIdx = entry.sparkCursor;
         entry.sparkCursor = (entry.sparkCursor + 1) % sparksPerCar;
@@ -971,7 +1114,6 @@ export function buildOpeningCinematicWorld(
     elapsedSec = Math.min(OPENING_CINEMATIC_DURATION_SEC, elapsedSec + safeDt);
     const t = elapsedSec;
 
-    // Sub-step physics at <= 1/60s for rock-solid suspension & lateral spring accuracy
     const subSteps = safeDt > 0.022 ? 2 : 1;
     const subDt = safeDt / subSteps;
     for (let s = 0; s < subSteps; s++) {
@@ -979,43 +1121,65 @@ export function buildOpeningCinematicWorld(
     }
 
     let phase: OpeningPhaseId = 'rain_pack';
+    let subShot = 'rain_pack';
     let isFirstPerson = false;
     let showRearview = false;
+    let isSennaCloseup = false;
 
-    if (t < 6) {
+    if (t < 5.2) {
       phase = 'rain_pack';
-    } else if (t < 10) {
+      subShot = t < 2.8 ? 'pack_front' : 'pack_dolly';
+    } else if (t < 9.5) {
       phase = 'cockpit_intro';
+      subShot = 'cockpit_intro';
       isFirstPerson = true;
-    } else if (t < 15) {
+    } else if (t < 15.0) {
       phase = 'mclaren_overtakes';
-    } else if (t < 22) {
+      subShot = 'mclaren_overtakes';
+    } else if (t < 24.0) {
       phase = 'cockpit_mirror_pass';
-      isFirstPerson = true;
-      showRearview = !isMobile;
+      if (t >= 18.85 && t < 20.05) {
+        // Quick close-up cut on Senna's yellow helmet turning toward camera driver
+        isFirstPerson = false;
+        isSennaCloseup = true;
+        showRearview = false;
+        subShot = 'senna_closeup';
+      } else {
+        isFirstPerson = true;
+        showRearview = !isMobile && t < 17.65;
+        subShot = t < 17.65 ? 'fp_mirror' : t < 21.1 ? 'fp_eye_contact' : 'fp_launch';
+      }
     } else {
       phase = 'finale_fade';
+      subShot = 'finale_low_lateral';
     }
 
     const phaseSwitched = lastPhase !== phase;
+    const subShotSwitched = lastSubShot !== subShot;
     lastPhase = phase;
+    lastSubShot = subShot;
 
     camCar.mesh.headGroup.visible = !isFirstPerson;
 
     // Distant storm lightning flashes illuminating wet reflections briefly
     const flashPulse = (peakTime: number) => {
       const dist = Math.abs(t - peakTime);
-      return dist < 0.16 ? (1 - dist / 0.16) : 0;
+      return dist < 0.16 ? 1 - dist / 0.16 : 0;
     };
-    const lightning = Math.max(flashPulse(4.2), flashPulse(13.4), flashPulse(19.6));
+    const lightning = Math.max(flashPulse(3.8), flashPulse(13.2), flashPulse(20.6));
     rimLight.intensity = 0.72 + lightning * 2.1;
     keyLight.intensity = 1.4 + lightning * 1.4;
 
-    // Calculate physical aerodynamic wake buffeting when McLaren blasts past camCar (~18.4..21.2s)
+    // Aerodynamic wake buffeting & launch shockwave tremor in 1st-person
     const dsPass = Math.abs(wrapDeltaS(camCar.phys.s, mclarenCar.phys.s)) * trackLength;
-    const passProximity = phase === 'cockpit_mirror_pass' && dsPass < 14 ? 1 - dsPass / 14 : 0;
+    const passProximity = phase === 'cockpit_mirror_pass' && dsPass < 15 ? 1 - dsPass / 15 : 0;
+    const launchShock =
+      phase === 'cockpit_mirror_pass' && t >= 21.1 && t < 23.4
+        ? (1 - THREE.MathUtils.smoothstep(t, 21.6, 23.4)) * 1.15
+        : 0;
     const targetBuffet =
-      passProximity * 0.85 +
+      passProximity * 0.72 +
+      launchShock +
       (isFirstPerson ? camCar.phys.curbHit * 0.45 : 0) +
       (phase === 'mclaren_overtakes' ? 0.22 : 0);
     buffetShake = THREE.MathUtils.damp(buffetShake, targetBuffet, 12, safeDt);
@@ -1023,8 +1187,7 @@ export function buildOpeningCinematicWorld(
     let activeCarSpeedKmh = camCar.phys.speedMps * 3.6;
 
     if (phase === 'rain_pack') {
-      if (t < 3.1) {
-        // Low trackside camera looking back as the rainy pack thunders toward the lens
+      if (t < 2.8) {
         const anchorS = ((camCar.phys.s + 0.02 - t * 0.0038) % 1 + 1) % 1;
         _pt.copy(curve.getPointAt(anchorS));
         _tan.copy(curve.getTangentAt(anchorS)).normalize();
@@ -1045,12 +1208,10 @@ export function buildOpeningCinematicWorld(
           _camCurrentPos.lerp(_camTarget, 1 - Math.exp(-9 * safeDt));
           _camCurrentLook.lerp(_look, 1 - Math.exp(-12 * safeDt));
         }
-        // Subtle aero shockwave shake as pack passes close around t=2.2..3.0
-        const wave = Math.max(0, 1 - Math.abs(t - 2.45) / 0.7);
+        const wave = Math.max(0, 1 - Math.abs(t - 2.15) / 0.65);
         _camCurrentPos.y += Math.sin(t * 58) * 0.032 * wave;
       } else {
-        // Low travelling dolly alongside the wet pack at tire height
-        const k = (t - 3.1) / 2.9;
+        const k = (t - 2.8) / 2.4;
         const sFocus = ((THREE.MathUtils.lerp(camCar.phys.s - 0.008, camCar.phys.s + 0.004, k) % 1) + 1) % 1;
         _pt.copy(curve.getPointAt(sFocus));
         _tan.copy(curve.getTangentAt(sFocus)).normalize();
@@ -1071,45 +1232,76 @@ export function buildOpeningCinematicWorld(
       }
       camera.position.copy(_camCurrentPos);
       camera.lookAt(_camCurrentLook);
-    } else if (phase === 'cockpit_intro' || phase === 'cockpit_mirror_pass') {
-      // First-person cockpit camera driven by real suspension pitch, heave, curb vibration, and lateral G head-lean
-      camCar.mesh.root.getWorldDirection(_fwd);
-      _right.crossVectors(_fwd, _up).normalize();
+    } else if (isSennaCloseup) {
+      // Quick telephoto close-up on Senna's yellow helmet looking toward camCar
+      activeCarSpeedKmh = mclarenCar.phys.speedMps * 3.6;
+      mclarenCar.mesh.root.getWorldDirection(_mclFwd);
+      _mclRight.crossVectors(_mclFwd, _up).normalize();
+      mclarenCar.mesh.headGroup.getWorldPosition(_sennaHeadWorld);
 
-      const vibAmp = 0.003 + buffetShake * 0.009;
-      const vibX = (Math.sin(t * 47) + Math.cos(t * 29)) * vibAmp;
-      const vibY = (Math.sin(t * 63) + Math.cos(t * 37)) * vibAmp;
-
-      // Dynamic speed-sensitive FOV + brake/accel pitch reaction
-      const speedFovBoost = THREE.MathUtils.clamp((camCar.phys.speedMps - 58) * 0.24, 0, 5.5);
-      camera.fov = THREE.MathUtils.damp(camera.fov, 57.5 + speedFovBoost, 8, safeDt);
-
-      const suspPitchShift = camCar.phys.pitchSpring.pos * 1.8;
-      const suspHeaveShift = camCar.phys.heaveSpring.pos * 0.85;
+      const closeVib = Math.sin(t * 52) * 0.0035;
+      camera.fov = 26.5;
       _camTarget
-        .copy(camCar.mesh.root.position)
-        .addScaledVector(_fwd, 0.05 - suspPitchShift)
-        .addScaledVector(_up, 0.87 + suspHeaveShift + vibY)
-        .addScaledVector(_right, vibX + camCar.phys.rollSpring.pos * 0.7);
-
-      const sideGlance =
-        phase === 'cockpit_mirror_pass'
-          ? Math.sin(THREE.MathUtils.clamp((t - 17.7) / 2.8, 0, 1) * Math.PI) * 3.95
-          : 0;
+        .copy(_sennaHeadWorld)
+        .addScaledVector(_mclRight, -1.28)
+        .addScaledVector(_mclFwd, 1.08)
+        .addScaledVector(_up, 0.06 + closeVib);
       _look
-        .copy(_camTarget)
-        .addScaledVector(_fwd, 22)
-        .addScaledVector(_up, -2.1 + camCar.phys.pitchSpring.pos * 8)
-        .addScaledVector(_right, sideGlance + camCar.phys.steerAngle * -1.45);
+        .copy(_sennaHeadWorld)
+        .addScaledVector(_mclFwd, 0.06)
+        .addScaledVector(_up, 0.02);
 
       camera.position.copy(_camTarget);
       camera.lookAt(_look);
+    } else if (isFirstPerson) {
+      // Realistic F1 1st-person helmet cockpit camera: halo hoop/pylon, nose/cockpit sides, steering wheel & 9h/15h hands
+      camCar.mesh.root.getWorldDirection(_fwd);
+      _right.crossVectors(_fwd, _up).normalize();
+
+      const vibAmp = 0.0028 + buffetShake * 0.011;
+      const vibX = (Math.sin(t * 49) + Math.cos(t * 31)) * vibAmp;
+      const vibY = (Math.sin(t * 67) + Math.cos(t * 41)) * vibAmp;
+
+      const speedFovBoost = THREE.MathUtils.clamp((camCar.phys.speedMps - 58) * 0.24, 0, 5.5);
+      const targetFov = 61.5 + speedFovBoost;
+      camera.fov = subShotSwitched ? targetFov : THREE.MathUtils.damp(camera.fov, targetFov, 8, safeDt);
+
+      const suspPitchShift = camCar.phys.pitchSpring.pos * 1.4;
+      const suspHeaveShift = camCar.phys.heaveSpring.pos * 0.78;
+      _camTarget
+        .copy(camCar.mesh.root.position)
+        .addScaledVector(_fwd, 0.16 - suspPitchShift)
+        .addScaledVector(_up, 0.785 + suspHeaveShift + vibY)
+        .addScaledVector(_right, vibX + camCar.phys.rollSpring.pos * 0.55);
+
+      // Forward look shows halo, cockpit & steering wheel; smooth sideways look during side-by-side pairing (17.5..21.15s)
+      let lookBlendSide = 0;
+      if (phase === 'cockpit_mirror_pass') {
+        lookBlendSide =
+          THREE.MathUtils.smoothstep(t, 17.65, 18.65) *
+          (1 - THREE.MathUtils.smoothstep(t, 20.92, 21.35));
+      }
+
+      _look
+        .copy(_camTarget)
+        .addScaledVector(_fwd, 20)
+        .addScaledVector(_up, -1.65 + camCar.phys.pitchSpring.pos * 7.5)
+        .addScaledVector(_right, camCar.phys.steerAngle * -1.35);
+
+      if (lookBlendSide > 0.001) {
+        mclarenCar.mesh.headGroup.getWorldPosition(_sennaHeadWorld);
+        _look.lerp(_sennaHeadWorld, lookBlendSide * 0.94);
+      }
+
+      camera.position.copy(_camTarget);
+      camera.lookAt(_look);
+      camera.rotateZ(-camCar.phys.rollSpring.pos * 0.65);
 
       if (showRearview && rearCamera) {
         rearCamera.fov = 46;
         rearCamera.position
           .copy(camCar.mesh.root.position)
-          .addScaledVector(_fwd, 0.32)
+          .addScaledVector(_fwd, 0.34)
           .addScaledVector(_up, 0.96 + suspHeaveShift);
         _look
           .copy(rearCamera.position)
@@ -1122,7 +1314,7 @@ export function buildOpeningCinematicWorld(
       activeCarSpeedKmh = mclarenCar.phys.speedMps * 3.6;
       mclarenCar.mesh.root.getWorldDirection(_fwd);
       _right.crossVectors(_fwd, _up).normalize();
-      const sweep = Math.sin(((t - 10) / 5) * Math.PI * 1.2);
+      const sweep = Math.sin(((t - 9.5) / 5.5) * Math.PI * 1.2);
       camera.fov = THREE.MathUtils.damp(
         camera.fov,
         42 + THREE.MathUtils.clamp((mclarenCar.phys.speedMps - 64) * 0.35, 0, 6),
@@ -1149,22 +1341,23 @@ export function buildOpeningCinematicWorld(
       camera.position.copy(_camCurrentPos);
       camera.lookAt(_camCurrentLook);
     } else {
+      // Scene 5 (24..29s): Low, lateral external camera tracking Senna's McLaren pulling away
       activeCarSpeedKmh = mclarenCar.phys.speedMps * 3.6;
       mclarenCar.mesh.root.getWorldDirection(_fwd);
       _right.crossVectors(_fwd, _up).normalize();
-      const k = THREE.MathUtils.clamp((t - 22) / 6, 0, 1);
-      camera.fov = THREE.MathUtils.damp(camera.fov, 38, 6, safeDt);
+      const k = THREE.MathUtils.clamp((t - 24.0) / 5.0, 0, 1);
+      camera.fov = THREE.MathUtils.damp(camera.fov, 37, 6, safeDt);
       _camTarget
         .copy(mclarenCar.mesh.root.position)
-        .addScaledVector(_fwd, -5.2 - k * 15.5)
-        .addScaledVector(_right, 1.3 - k * 0.8)
-        .addScaledVector(_up, 1.12 + k * 0.45);
+        .addScaledVector(_fwd, -3.4 - k * 14.5)
+        .addScaledVector(_right, 3.6 - k * 1.6)
+        .addScaledVector(_up, 0.62 + k * 0.24);
       _look
         .copy(mclarenCar.mesh.root.position)
-        .addScaledVector(_fwd, 2.5)
-        .addScaledVector(_up, 0.55);
+        .addScaledVector(_fwd, 3.2)
+        .addScaledVector(_up, 0.46);
 
-      if (phaseSwitched) {
+      if (phaseSwitched || subShotSwitched) {
         _camCurrentPos.copy(_camTarget);
         _camCurrentLook.copy(_look);
       } else {
@@ -1194,8 +1387,8 @@ export function buildOpeningCinematicWorld(
     }
     rPos.needsUpdate = true;
 
-    const fadeAlpha = THREE.MathUtils.smoothstep(t, 23.6, 26.2);
-    const showLogo = t >= 24.4;
+    const fadeAlpha = THREE.MathUtils.smoothstep(t, 25.8, 27.6);
+    const showLogo = t >= 26.2;
     const finished = t >= OPENING_CINEMATIC_DURATION_SEC;
 
     return {
@@ -1203,11 +1396,13 @@ export function buildOpeningCinematicWorld(
       phase,
       isFirstPerson,
       showRearview,
-      wiperPhase: (t * 1.45) % 1,
+      isSennaCloseup,
+      showCloseupDof: isSennaCloseup && isHighProfile,
       fadeAlpha,
       showLogo,
       finished,
       cameraSpeedKmh: Math.round(activeCarSpeedKmh),
+      speedRatio: THREE.MathUtils.clamp(activeCarSpeedKmh / 270, 0.35, 1.2),
       buffetIntensity: buffetShake,
     };
   };

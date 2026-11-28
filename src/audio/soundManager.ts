@@ -1645,7 +1645,7 @@ class SoundManager {
   }
 
   public syncOpeningElapsed(elapsedSec: number) {
-    const clamped = Math.max(0, Math.min(28, elapsedSec));
+    const clamped = Math.max(0, Math.min(29, elapsedSec));
     this.openingSyncTargetSec = clamped;
     if (this.currentTrackTheme === 'opening_cinematic') {
       const targetStep = Math.floor(clamped / 0.125);

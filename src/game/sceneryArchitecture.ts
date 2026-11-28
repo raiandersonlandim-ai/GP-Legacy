@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { BuildingCollider, TrackTheme } from '../types/game';
+import { markPerfCategory } from '../utils/perfFlags';
 
 export const TRACK_CORRIDOR_MARGIN = 4.0;
 
@@ -1048,6 +1049,7 @@ export function buildMonacoCityscape(
     swInst.receiveShadow = true;
     swInst.computeBoundingSphere();
     freeze(swInst);
+    markPerfCategory(swInst, 'buildings');
     group.add(swInst);
   }
 
@@ -1211,6 +1213,7 @@ export function buildMonacoCityscape(
       casinoGroup.position.set(cx, casTerrainY - 0.25, cz);
       casinoGroup.lookAt(casPt.x, casTerrainY - 0.25, casPt.z);
       freeze(casinoGroup);
+      markPerfCategory(casinoGroup, 'buildings');
       group.add(casinoGroup);
 
       colliders.push({
@@ -1665,6 +1668,7 @@ export function buildMonacoCityscape(
     if (bInst.instanceColor) bInst.instanceColor.needsUpdate = true;
     bInst.computeBoundingSphere();
     freeze(bInst);
+    markPerfCategory(bInst, 'buildings');
     group.add(bInst);
   });
 
@@ -1679,6 +1683,7 @@ export function buildMonacoCityscape(
     inst.instanceMatrix.needsUpdate = true;
     inst.computeBoundingSphere();
     freeze(inst);
+    markPerfCategory(inst, 'buildings');
     group.add(inst);
   };
 
@@ -1703,6 +1708,7 @@ export function buildMonacoCityscape(
     if (awInst.instanceColor) awInst.instanceColor.needsUpdate = true;
     awInst.computeBoundingSphere();
     freeze(awInst);
+    markPerfCategory(awInst, 'buildings');
     group.add(awInst);
   }
   if (terracottaRoofMatrices.length > 0) {
@@ -1715,6 +1721,7 @@ export function buildMonacoCityscape(
     tRoofInst.instanceMatrix.needsUpdate = true;
     tRoofInst.computeBoundingSphere();
     freeze(tRoofInst);
+    markPerfCategory(tRoofInst, 'buildings');
     group.add(tRoofInst);
   }
   if (slateRoofMatrices.length > 0) {
@@ -1747,6 +1754,7 @@ export function buildMonacoCityscape(
     if (specInst.instanceColor) specInst.instanceColor.needsUpdate = true;
     specInst.computeBoundingSphere();
     freeze(specInst);
+    markPerfCategory(specInst, 'crowd');
     group.add(specInst);
   }
 
@@ -1803,6 +1811,7 @@ export function buildMonacoCityscape(
   const tunnelShell = new THREE.Mesh(tunnelGeo, tunnelShellMat);
   tunnelShell.receiveShadow = true;
   freeze(tunnelShell);
+  markPerfCategory(tunnelShell, 'buildings');
   group.add(tunnelShell);
 
   // Interior structural ribs + bright warm LED ceiling strips along the tunnel
@@ -1841,6 +1850,8 @@ export function buildMonacoCityscape(
   tunnelLampInst.computeBoundingSphere();
   freeze(tunnelArchInst);
   freeze(tunnelLampInst);
+  markPerfCategory(tunnelArchInst, 'buildings');
+  markPerfCategory(tunnelLampInst, 'buildings');
   group.add(tunnelArchInst, tunnelLampInst);
 
   // 5. Port Hercule Mediterranean Sea, Stone Quay Promenade & Multi-Part Superyachts
@@ -1852,6 +1863,7 @@ export function buildMonacoCityscape(
   );
   seaMesh.position.set(50, -4.6, 845);
   freeze(seaMesh);
+  markPerfCategory(seaMesh, 'terrain');
   group.add(seaMesh);
 
   const quayPt = curve.getPointAt(0.755);
@@ -1866,6 +1878,7 @@ export function buildMonacoCityscape(
     quayWall.position.set(quayPos.x, -2.1, quayPos.z);
     quayWall.rotation.y = Math.atan2(quayTan.x, quayTan.z);
     freeze(quayWall);
+    markPerfCategory(quayWall, 'buildings');
     group.add(quayWall);
   }
 
@@ -1929,6 +1942,7 @@ export function buildMonacoCityscape(
     inst.instanceMatrix.needsUpdate = true;
     inst.computeBoundingSphere();
     freeze(inst);
+    markPerfCategory(inst, 'buildings');
     group.add(inst);
   });
 
@@ -2024,6 +2038,8 @@ export function buildMonacoCityscape(
   palmCrownInst.computeBoundingSphere();
   freeze(palmTrunkInst);
   freeze(palmCrownInst);
+  markPerfCategory(palmTrunkInst, 'trees');
+  markPerfCategory(palmCrownInst, 'trees');
   group.add(palmTrunkInst, palmCrownInst);
 
   // Mediterranean Cypresses & Riviera Ornamental Shrubs in clear hillside terraces
@@ -2098,6 +2114,8 @@ export function buildMonacoCityscape(
   monacoCypCrownInst.computeBoundingSphere();
   freeze(monacoCypTrunkInst);
   freeze(monacoCypCrownInst);
+  markPerfCategory(monacoCypTrunkInst, 'trees');
+  markPerfCategory(monacoCypCrownInst, 'trees');
   group.add(monacoCypTrunkInst, monacoCypCrownInst);
 
   const monacoShrubCount = Math.max(16, Math.round(64 * vegDensity));
@@ -2145,6 +2163,7 @@ export function buildMonacoCityscape(
   if (monacoShrubInst.instanceColor) monacoShrubInst.instanceColor.needsUpdate = true;
   monacoShrubInst.computeBoundingSphere();
   freeze(monacoShrubInst);
+  markPerfCategory(monacoShrubInst, 'trees');
   group.add(monacoShrubInst);
 
   return colliders;
@@ -2156,7 +2175,7 @@ export function buildMonacoCityscape(
  */
 export function buildCircuitSignatureLandmarks(
   themeId: string,
-  group: THREE.Group,
+  parentGroup: THREE.Group,
   curve: THREE.CatmullRomCurve3,
   halfW: number,
   curbW: number,
@@ -2168,6 +2187,9 @@ export function buildCircuitSignatureLandmarks(
   updateAnimatedLandmarks?: (timeSec: number) => void;
 } {
   const colliders: BuildingCollider[] = [];
+  const group = new THREE.Group();
+  markPerfCategory(group, 'buildings');
+  parentGroup.add(group);
   const samplePoints = checker.samplePoints;
   const dummy = new THREE.Object3D();
   const worldUp = new THREE.Vector3(0, 1, 0);
@@ -2577,14 +2599,17 @@ export function buildCircuitSignatureLandmarks(
     sakTrunkInst.computeBoundingSphere();
     freeze(sakuraInst);
     freeze(sakTrunkInst);
-    group.add(sakuraInst, sakTrunkInst);
+    markPerfCategory(sakuraInst, 'trees');
+    markPerfCategory(sakTrunkInst, 'trees');
+    parentGroup.add(sakuraInst, sakTrunkInst);
     if (sakCardInst) {
       sakCardInst.count = placedSakura;
       sakCardInst.instanceMatrix.needsUpdate = true;
       if (sakCardInst.instanceColor) sakCardInst.instanceColor.needsUpdate = true;
       sakCardInst.computeBoundingSphere();
       freeze(sakCardInst);
-      group.add(sakCardInst);
+      markPerfCategory(sakCardInst, 'trees');
+      parentGroup.add(sakCardInst);
     }
   } else if (themeId === 'monza') {
     // Historic Monza High-Banked Concrete Oval Viaduct (Sopraelevata Sud) curving cleanly outside Parabolica
@@ -2722,7 +2747,9 @@ export function buildCircuitSignatureLandmarks(
     cypInst.computeBoundingSphere();
     freeze(cypTrunkInst);
     freeze(cypInst);
-    group.add(cypTrunkInst, cypInst);
+    markPerfCategory(cypTrunkInst, 'trees');
+    markPerfCategory(cypInst, 'trees');
+    parentGroup.add(cypTrunkInst, cypInst);
   } else if (themeId === 'silverstone') {
     // 1. Silverstone Horizon Wind Turbines placed dynamically outside the 1:1 circuit perimeter
     let minSX = Infinity, maxSX = -Infinity, minSZ = Infinity, maxSZ = -Infinity;
@@ -3241,7 +3268,7 @@ export function buildCircuitSignatureLandmarks(
       const plinthMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.88 });
       const redSteel = new THREE.MeshStandardMaterial({ color: '#dc2626', metalness: 0.58, roughness: 0.3 });
       const whiteSteel = new THREE.MeshStandardMaterial({ color: '#f1f5f9', metalness: 0.38, roughness: 0.32 });
-      const glassDeckMat = new THREE.MeshPhysicalMaterial({ color: '#618296', metalness: 0.72, roughness: 0.14, clearcoat: 0.8 });
+      const glassDeckMat = new THREE.MeshStandardMaterial({ color: '#618296', metalness: 0.72, roughness: 0.14 });
 
       const plinth = new THREE.Mesh(new THREE.CylinderGeometry(6.2, 7.4, 40, 14), plinthMat);
       plinth.position.y = -19.5;
@@ -3816,7 +3843,8 @@ export function buildCircuitSignatureLandmarks(
     duneInst.instanceMatrix.needsUpdate = true;
     duneInst.computeBoundingSphere();
     freeze(duneInst);
-    group.add(duneInst);
+    markPerfCategory(duneInst, 'terrain');
+    parentGroup.add(duneInst);
   } else if (themeId === 'imola') {
     // 1. Pórtico Tricolore de Imola spanning the Villeneuve approach (t = 0.235)
     const iPt = curve.getPointAt(0.235);
@@ -4851,6 +4879,7 @@ export function buildMarinaBaySignature(
   mbs.position.set(mx, mbsGround.maxY, mz);
   mbs.lookAt(-350, mbsGround.maxY, -700);
   freeze(mbs);
+  markPerfCategory(mbs, 'buildings');
   group.add(mbs);
 
   // 2. ArtScience Museum — Sculpted white lotus petals on the Bayfront shorefront
@@ -4891,6 +4920,7 @@ export function buildMarinaBaySignature(
   }
   artGroup.position.set(ax, artGround.maxY, az);
   freeze(artGroup);
+  markPerfCategory(artGroup, 'buildings');
   group.add(artGroup);
 
   // 3. Helix Bridge — Illuminated double-helix pedestrian span across Marina Channel
@@ -4937,6 +4967,7 @@ export function buildMarinaBaySignature(
   helixGroup.lookAt(ax, 0, az);
   helixGroup.rotateY(Math.PI * 0.5);
   freeze(helixGroup);
+  markPerfCategory(helixGroup, 'buildings');
   group.add(helixGroup);
 
   // 4. The Float @ Marina Bay Waterfront Stadium & floating event platform
@@ -4998,6 +5029,7 @@ export function buildMarinaBaySignature(
     floatGroup.position.set(flx, flGround.maxY, flz);
     floatGroup.lookAt(-760, flGround.maxY, -855);
     freeze(floatGroup);
+    markPerfCategory(floatGroup, 'buildings');
     group.add(floatGroup);
     colliders.push({
       x: flx,
@@ -5048,6 +5080,7 @@ export function buildMarinaBaySignature(
     espGroup.position.set(ex, espGround.maxY, ez);
     espGroup.lookAt(-760, espGround.maxY, -855);
     freeze(espGroup);
+    markPerfCategory(espGroup, 'buildings');
     group.add(espGroup);
     colliders.push({
       x: ex,
@@ -5143,6 +5176,7 @@ export function buildMarinaBaySignature(
       wheelPivot.add(cap);
     }
     flyer.add(wheelPivot);
+    markPerfCategory(flyer, 'buildings');
     group.add(flyer);
 
     colliders.push({
@@ -6666,6 +6700,7 @@ export function buildTrackTerrainMesh(
   mesh.userData.terrainGrid = { segs, gridX, gridZ, gridY } satisfies TerrainMeshGridData;
   mesh.updateMatrix();
   mesh.matrixAutoUpdate = false;
+  markPerfCategory(mesh, 'terrain');
   return mesh;
 }
 

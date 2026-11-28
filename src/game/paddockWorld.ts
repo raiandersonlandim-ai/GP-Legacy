@@ -1553,14 +1553,12 @@ function buildKartCircuitInfrastructure(params: {
   asphaltTex.anisotropy = anisotropy;
   const roadMesh = new THREE.Mesh(
     roadGeo,
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       map: asphaltTex,
       color: isRain ? '#cbd5e1' : '#e2e8f0',
       roughness: isRain ? 0.22 : isFog ? 0.45 : 0.78,
       metalness: isRain ? 0.26 : 0.06,
-      clearcoat: isRain ? 0.72 : 0.1,
-      clearcoatRoughness: isRain ? 0.14 : 0.4,
-      envMapIntensity: isRain ? 1.25 : 0.7,
+      envMapIntensity: isRain ? 1.2 : 0.7,
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
@@ -2502,28 +2500,24 @@ export function buildStoryChapterCutsceneWorld(
   const asphaltTex = createAsphaltTileTexture(isRain || isFog, true);
   asphaltTex.repeat.set(1, 20);
   asphaltTex.anisotropy = anisotropy;
-  const roadMat = new THREE.MeshPhysicalMaterial({
+  const roadMat = new THREE.MeshStandardMaterial({
     map: asphaltTex,
     roughness: isRain ? 0.22 : isFog ? 0.48 : 0.78,
     metalness: isRain ? 0.3 : 0.08,
-    clearcoat: isRain ? 0.74 : 0.14,
-    clearcoatRoughness: isRain ? 0.12 : 0.38,
-    envMapIntensity: isRain ? 1.3 : 0.75,
+    envMapIntensity: isRain ? 1.25 : 0.75,
   });
   const road = new THREE.Mesh(new THREE.PlaneGeometry(14, 180).rotateX(-Math.PI / 2), roadMat);
   road.position.y = 0.04;
   road.receiveShadow = true;
   root.add(road);
 
-  // Pit-lane apron beside pit wall (-X) with wet clearcoat sheen in rain
+  // Pit-lane apron beside pit wall (-X)
   const pitApron = new THREE.Mesh(
     new THREE.PlaneGeometry(10, 140).rotateX(-Math.PI / 2),
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: '#1b2432',
       roughness: isRain ? 0.24 : 0.76,
       metalness: isRain ? 0.26 : 0.06,
-      clearcoat: isRain ? 0.65 : 0.05,
-      clearcoatRoughness: 0.15,
     })
   );
   pitApron.position.set(-14.2, 0.03, 0);
@@ -4065,13 +4059,11 @@ export function buildPaddockHubWorld(
   floorTex.anisotropy = anisotropy;
   const floorMesh = new THREE.Mesh(
     new THREE.PlaneGeometry(isKartHub ? 54 : 60, isKartHub ? 40 : 56).rotateX(-Math.PI / 2),
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       map: floorTex,
       color: '#cbd5e1',
       roughness: isRain ? 0.56 : 0.78,
       metalness: 0.06,
-      clearcoat: isRain ? 0.14 : 0.04,
-      clearcoatRoughness: 0.45,
       envMapIntensity: 0.36,
     })
   );
@@ -4238,7 +4230,7 @@ export function buildPaddockHubWorld(
 
   const wallMat = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.55, metalness: 0.25 });
   const steelMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.35, metalness: 0.78 });
-  const glassWallMat = new THREE.MeshPhysicalMaterial({
+  const glassWallMat = new THREE.MeshStandardMaterial({
     color: '#93c5fd',
     transparent: true,
     opacity: 0.24,
@@ -5192,12 +5184,10 @@ export function buildShowroomStudioStage(params: {
   // Satin-matte racing pit epoxy floor (eliminates harsh mirror blowout while keeping soft depth)
   const floorDisk = new THREE.Mesh(
     new THREE.CircleGeometry(compact ? 14 : 24, 56).rotateX(-Math.PI / 2),
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       map: floorTex,
       roughness: 0.62,
       metalness: 0.08,
-      clearcoat: 0.14,
-      clearcoatRoughness: 0.38,
       envMapIntensity: 0.42,
     })
   );

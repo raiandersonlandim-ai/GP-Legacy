@@ -713,12 +713,9 @@ function buildRiggedCrewPerson(opts: {
     color: opts.gloveColor || (opts.hasHelmet || outfit === 'pit_vest' ? '#111827' : opts.skinTone),
     roughness: 0.6,
   });
-  const skinMat = new THREE.MeshPhysicalMaterial({
+  const skinMat = new THREE.MeshStandardMaterial({
     color: opts.skinTone,
     roughness: 0.58,
-    sheen: 0.16,
-    sheenRoughness: 0.74,
-    sheenColor: new THREE.Color(opts.skinTone).lerp(new THREE.Color('#fff1e6'), 0.22),
   });
   const bootMat = new THREE.MeshStandardMaterial({ color: '#090d16', roughness: 0.66 });
   const soleMat = new THREE.MeshStandardMaterial({ color: '#050811', roughness: 0.86 });
@@ -985,12 +982,10 @@ function buildRiggedCrewPerson(opts: {
     if (ht?.low) lowObjs.push(ht.low);
 
     if (opts.hasHelmet) {
-      const hMat = new THREE.MeshPhysicalMaterial({
+      const hMat = new THREE.MeshStandardMaterial({
         color: opts.helmetColor || opts.accentColor,
-        clearcoat: 0.78,
-        clearcoatRoughness: 0.1,
-        roughness: 0.24,
-        metalness: 0.14,
+        roughness: 0.22,
+        metalness: 0.18,
       });
       const helmetBaseOpts = {
         shellMaterial: hMat,
@@ -1067,12 +1062,12 @@ function buildRiggedCrewPerson(opts: {
       if (outfit === 'pit_vest') {
         const goggles = new THREE.Mesh(
           new THREE.BoxGeometry(0.128, 0.034, 0.022),
-          new THREE.MeshPhysicalMaterial({
+          new THREE.MeshStandardMaterial({
             color: '#e0f2fe',
             transparent: true,
             opacity: 0.55,
             roughness: 0.1,
-            clearcoat: 0.85,
+            metalness: 0.15,
           })
         );
         goggles.position.set(0, 0.054, 0.094);
@@ -1261,12 +1256,10 @@ function buildChampionshipTrophy(
 
   const scale = tier === 'gold' ? 1.18 : tier === 'silver' ? 0.94 : 0.84;
   const colorHex = tier === 'gold' ? '#fbbf24' : tier === 'silver' ? '#e2e8f0' : '#d97706';
-  const metalMat = new THREE.MeshPhysicalMaterial({
+  const metalMat = new THREE.MeshStandardMaterial({
     color: colorHex,
     metalness: 0.88,
     roughness: tier === 'gold' ? 0.16 : 0.22,
-    clearcoat: 0.55,
-    clearcoatRoughness: 0.12,
   });
   const baseMat = new THREE.MeshStandardMaterial({
     color: '#0f172a',
@@ -1322,11 +1315,10 @@ function buildAwardMedal(tier: 'gold' | 'silver' | 'bronze'): {
   const medalColor = tier === 'gold' ? '#facc15' : tier === 'silver' ? '#e2e8f0' : '#d97706';
   const ribbonColor = tier === 'gold' ? '#16a34a' : tier === 'silver' ? '#1d4ed8' : '#b91c1c';
   const discGeo = new THREE.CylinderGeometry(0.068, 0.068, 0.016, 18);
-  const discMat = new THREE.MeshPhysicalMaterial({
+  const discMat = new THREE.MeshStandardMaterial({
     color: medalColor,
     metalness: 0.9,
     roughness: 0.18,
-    clearcoat: 0.5,
   });
   const disc = new THREE.Mesh(discGeo, discMat);
   disc.rotation.x = Math.PI / 2;
@@ -3284,13 +3276,12 @@ export class PodiumCeremony3D {
       emissiveIntensity: 0.85,
       roughness: 0.25,
     });
-    const glassRailMat = new THREE.MeshPhysicalMaterial({
+    const glassRailMat = new THREE.MeshStandardMaterial({
       color: '#bae6fd',
       transparent: true,
       opacity: 0.2,
       roughness: 0.08,
-      metalness: 0.08,
-      clearcoat: 0.9,
+      metalness: 0.12,
       depthWrite: false,
     });
 
@@ -3638,11 +3629,10 @@ export class PodiumCeremony3D {
     });
 
     // 8. Build Champagne Bottles on P1/P2/P3 Plinth Corners
-    const bottleMat = new THREE.MeshPhysicalMaterial({
+    const bottleMat = new THREE.MeshStandardMaterial({
       color: '#14532d',
       roughness: 0.16,
-      clearcoat: 0.85,
-      metalness: 0.12,
+      metalness: 0.18,
     });
     const foilMat = new THREE.MeshStandardMaterial({
       color: '#facc15',
@@ -3778,22 +3768,19 @@ export class PodiumCeremony3D {
       stand.position.set(standX, plinth.y + 0.11, plinth.z + 0.38);
       const miniHelmet = new THREE.Mesh(
         new THREE.SphereGeometry(0.155, 20, 18),
-        new THREE.MeshPhysicalMaterial({
+        new THREE.MeshStandardMaterial({
           color: spec.isSenna ? '#facc15' : spec.helmetColor,
-          clearcoat: 0.85,
-          clearcoatRoughness: 0.08,
           roughness: 0.18,
-          metalness: 0.15,
+          metalness: 0.2,
         })
       );
       miniHelmet.position.set(standX, plinth.y + 0.34, plinth.z + 0.38);
       const miniVisor = new THREE.Mesh(
         new THREE.CylinderGeometry(0.161, 0.161, 0.06, 18, 1, false, -0.85, 1.7),
-        new THREE.MeshPhysicalMaterial({
+        new THREE.MeshStandardMaterial({
           color: '#020617',
           roughness: 0.08,
-          metalness: 0.25,
-          clearcoat: 0.9,
+          metalness: 0.35,
         })
       );
       miniVisor.position.copy(miniHelmet.position);

@@ -991,8 +991,8 @@ function drawSponsorCell(
   }
 
   // Standard architectural F1 wall-wrap layout (4:1 aspect)
-  const barH = Math.max(5, Math.round(ih * 0.08));
-  const sideW = Math.round(iw * 0.028);
+  const barH = Math.max(3, Math.round(ih * 0.08));
+  const sideW = Math.max(2, Math.round(iw * 0.028));
 
   if (sponsor.pattern === 'chevron_wings') {
     ctx.fillStyle = '#ffffff';
@@ -1143,8 +1143,8 @@ export function buildSponsorAtlasTexture(
   const rows = 4;
   const totalSlots = cols * rows;
 
-  // 4096x1024 on High/Ultra (each cell 1024x256 = 4:1 exact F1 wall-panel ratio)
-  const atlasW = propTexSize >= 512 ? 4096 : 2048;
+  // Cap sponsor atlas CanvasTexture at 1024x256 (512x128 on low), keeping 4:1 F1 wall-panel cell ratio
+  const atlasW = propTexSize >= 512 ? 1024 : 512;
   const atlasH = atlasW / 4;
   const cellW = atlasW / cols;
   const cellH = atlasH / rows;
@@ -1169,8 +1169,8 @@ export function buildSponsorAtlasTexture(
     drawSponsorCell(ctx, sponsor, x, y, cellW, cellH, isHistoricEra);
 
     // Inset UV by cell margin so mipmaps never bleed across adjacent cells.
-    const uPad = 4 / atlasW;
-    const vPad = 4 / atlasH;
+    const uPad = 2 / atlasW;
+    const vPad = 2 / atlasH;
     const u0 = col / cols + uPad;
     const du = 1 / cols - uPad * 2;
     const vBottom = 1 - (row + 1) / rows + vPad;

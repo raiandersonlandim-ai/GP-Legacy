@@ -679,168 +679,170 @@ export class ProceduralMusicEngine {
     }
   }
 
-  // --- Track 2: Opening Cinematic ("Rain at Donington" - 120 BPM, 28s = 224 steps synced to phases) ---
+  // --- Track 2: Opening Cinematic ("Rain at Donington" - 120 BPM, 29s = 232 steps synced to phases) ---
 
   public playOpeningTick(t: number, musicStep: number) {
-    // 224 steps = 28.0s at 120 BPM (0.125s per step)
-    const s = musicStep % 224;
+    // 232 steps = 29.0s at 120 BPM (0.125s per step)
+    const s = musicStep % 232;
     const stepInBar = s % 16;
-    const bar = Math.floor(s / 16); // 0..13 (each bar = 2.0s)
+    const bar = Math.floor(s / 16);
 
     // Subtle rain atmosphere sweep during rain_pack & finale
-    if (s < 80 || s >= 176) {
+    if (s < 76 || s >= 192) {
       if (stepInBar === 0) {
-        this.playRainAmbienceBurst(t, 1.9, s < 48 ? 0.026 : 0.016);
+        this.playRainAmbienceBurst(t, 1.9, s < 42 ? 0.026 : 0.016);
       }
     }
 
-    // PHASE 1 (0..6s => steps 0..47, bars 0..2): Moody rain & lonely piano drops
-    if (s < 48) {
-      const chord = bar === 1 ? [46, 53, 57, 62] : [50, 57, 60, 65]; // Dm -> Bbmaj7 -> Dm
+    // PHASE 1 (0..5.25s => steps 0..41): Moody rain & lonely piano drops
+    if (s < 42) {
+      const chord = bar === 1 ? [46, 53, 57, 62] : [50, 57, 60, 65];
       if (stepInBar === 0) {
         this.playWarmPad(t, chord, 2.05, 0.055, 680, 400, 0.85);
         this.playWarmBass(t, bar === 1 ? 34 : 38, 1.8, 0.12, 220);
       }
-      // Echoing high piano raindrop motif
       const drops: Record<number, number> = {
         0: 74, 4: 77, 8: 81, 12: 76,
         16: 74, 22: 77, 28: 72,
-        32: 74, 36: 77, 40: 81, 44: 84,
+        32: 74, 36: 77, 40: 81,
       };
       if (s in drops) {
         this.playCinematicPianoNote(t, drops[s], 1.1, 0.048, (s % 8 === 0 ? -0.25 : 0.25));
       }
-      // Subtle low pulse enters at 3s (step 24+)
       if (s >= 24 && s % 4 === 0) {
         this.playStudioKick(t, 0.11);
       }
       return;
     }
 
-    // PHASE 2 (6..10s => steps 48..79, bars 3..4): Cockpit visor + wiper tension build
-    if (s < 80) {
-      const isSecondHalf = s >= 64; // 8..10s
-      if (stepInBar === 0) {
-        const padNotes = isSecondHalf ? [45, 52, 57, 61] : [43, 50, 55, 58]; // Gm -> A7 tension
+    // PHASE 2 (5.25..9.5s => steps 42..75): Cockpit 1st-person tension build
+    if (s < 76) {
+      const local = s - 42;
+      const isSecondHalf = local >= 18;
+      if (local % 16 === 0) {
+        const padNotes = isSecondHalf ? [45, 52, 57, 61] : [43, 50, 55, 58];
         this.playWarmPad(t, padNotes, 1.95, 0.062, isSecondHalf ? 1280 : 920, 640, 0.78);
       }
-      // Driving 16th-note filtered bass ostinato
       const bassMidi = isSecondHalf ? 45 : 43;
-      const cutoff = 280 + ((s - 48) / 32) * 520;
+      const cutoff = 280 + (local / 34) * 520;
       if (s % 2 === 0) {
         this.playWarmBass(t, s % 4 === 2 ? bassMidi + 12 : bassMidi, 0.19, 0.125, cutoff);
       }
-      // Heartbeat double-kick + rising snare tension
       if (stepInBar % 4 === 0 || (isSecondHalf && stepInBar % 4 === 2)) {
         this.playStudioKick(t, 0.17);
       }
-      if (s >= 64 && s % 2 === 0) {
-        this.playStudioSnare(t, 0.03 + ((s - 64) / 16) * 0.055, true);
+      if (isSecondHalf && s % 2 === 0) {
+        this.playStudioSnare(t, 0.03 + ((local - 18) / 16) * 0.055, true);
       }
-      if (stepInBar === 0 || stepInBar === 6 || stepInBar === 12) {
+      if (local % 16 === 0 || local % 16 === 6 || local % 16 === 12) {
         this.playCinematicPianoNote(t, isSecondHalf ? 76 : 74, 0.65, 0.042, 0.15);
       }
       return;
     }
 
-    // PHASE 3 (10..15s => steps 80..119): McLaren Overtakes! EPIC HEROIC SURGE
+    // PHASE 3 (9.5..15s => steps 76..119): McLaren Overtakes pack! EPIC HEROIC SURGE
     if (s < 120) {
-      if (s === 80) {
+      if (s === 76) {
         this.playCinematicBoomAndCrash(t, true);
       }
-      const subBar = Math.floor((s - 80) / 16); // 0, 1, 2
+      const subBar = Math.floor((s - 76) / 16);
       const chordMap = [
         { bass: 38, pad: [50, 57, 62, 65] }, // Dm
         { bass: 34, pad: [46, 53, 58, 62] }, // Bb
         { bass: 36, pad: [48, 55, 60, 64] }, // C
       ];
       const ch = chordMap[subBar % 3];
-      if ((s - 80) % 16 === 0) {
+      if ((s - 76) % 16 === 0) {
         this.playWarmPad(t, ch.pad, 1.95, 0.075, 1650, 920, 0.76);
       }
-      // Driving octave bassline
       if (s % 2 === 0) {
         const oct = s % 4 === 2 ? 12 : 0;
         this.playWarmBass(t, ch.bass + oct, 0.2, 0.145, 580);
       }
-      // Full heroic drums
       if (s % 4 === 0) this.playStudioKick(t, 0.24);
       if (s % 8 === 4) this.playStudioSnare(t, 0.105, false);
       if (s % 2 === 1) this.playBrushHat(t, s % 8 === 7, 0.022, -0.22);
 
-      // Heroic McLaren overtake brass/synth anthem
       const overtakeMelody: Record<number, { n: number; d: number }> = {
-        80: { n: 62, d: 0.45 }, 84: { n: 69, d: 0.45 }, 88: { n: 67, d: 0.45 }, 92: { n: 65, d: 0.45 },
-        96: { n: 64, d: 0.45 }, 100: { n: 65, d: 0.45 }, 104: { n: 67, d: 0.45 }, 108: { n: 69, d: 0.45 },
-        112: { n: 72, d: 0.45 }, 116: { n: 70, d: 0.45 },
+        76: { n: 62, d: 0.45 }, 80: { n: 69, d: 0.45 }, 84: { n: 67, d: 0.45 }, 88: { n: 65, d: 0.45 },
+        92: { n: 64, d: 0.45 }, 96: { n: 65, d: 0.45 }, 100: { n: 67, d: 0.45 }, 104: { n: 69, d: 0.45 },
+        108: { n: 72, d: 0.45 }, 114: { n: 70, d: 0.45 },
       };
       if (s in overtakeMelody) {
         const m = overtakeMelody[s];
         this.playExpressiveLead(t, m.n, m.d, 0.056, 0.05, true);
       }
-      // Rapid FM arp shimmer
       const arpNote = ch.pad[s % ch.pad.length] + 12;
       this.playFmElectricPiano(t, arpNote, 0.22, 0.02, (s % 2 === 0 ? -0.35 : 0.35), 1.1);
       return;
     }
 
-    // PHASE 4 (15..22s => steps 120..175): Rearview mirror & Side-by-side Pass Climax!
-    if (s < 176) {
+    // PHASE 4 (15..24s => steps 120..191): Side-by-side Pairing (17.5..21.1s) + Eye Contact + Explosive Launch (21.1s+)!
+    if (s < 192) {
       if (s === 120) {
         this.playCinematicBoomAndCrash(t, false);
       }
+      if (s === 169) {
+        // 21.125s -> Senna launches hard! Impact boom
+        this.playCinematicBoomAndCrash(t, true);
+      }
       const local = s - 120;
-      const barIdx = Math.floor(local / 16); // 0..3
+      const barIdx = Math.floor(local / 16);
       const chordMap = [
         { bass: 38, pad: [50, 57, 62, 65] }, // Dm
         { bass: 34, pad: [46, 53, 58, 62] }, // Bbmaj7
         { bass: 36, pad: [48, 55, 60, 64] }, // C
-        { bass: 33, pad: [45, 52, 57, 61] }, // A7 climax lead-in
+        { bass: 33, pad: [45, 52, 57, 61] }, // A7 tension into launch
+        { bass: 38, pad: [50, 57, 62, 65] }, // Dm launch surge
       ];
-      const ch = chordMap[barIdx % 4];
+      const ch = chordMap[barIdx % chordMap.length];
       if (local % 16 === 0) {
         this.playWarmPad(t, ch.pad, 1.95, 0.082, 1850, 1020, 0.8);
       }
-      // Urgent 16th-note driving pulse
+      // Pause heavy percussion subtly right during the close-up eye-contact stare (steps 152..166) before explosive drop at 169
+      const inEyeHold = s >= 152 && s < 168;
       if (s % 2 === 0) {
-        this.playWarmBass(t, ch.bass + (s % 4 === 2 ? 12 : 0), 0.19, 0.15, 640);
+        this.playWarmBass(t, ch.bass + (s % 4 === 2 ? 12 : 0), 0.19, inEyeHold ? 0.09 : 0.15, inEyeHold ? 380 : 660);
       }
-      if (s % 4 === 0) this.playStudioKick(t, 0.25);
-      if (s % 8 === 4 || (s >= 168 && s % 2 === 0)) {
-        this.playStudioSnare(t, s >= 168 ? 0.085 + ((s - 168) * 0.008) : 0.11, false);
+      if (!inEyeHold) {
+        if (s % 4 === 0) this.playStudioKick(t, s >= 169 ? 0.27 : 0.24);
+        if (s % 8 === 4 || (s >= 164 && s < 169 && s % 2 === 0)) {
+          this.playStudioSnare(t, s >= 164 ? 0.085 + ((s - 164) * 0.01) : 0.11, false);
+        }
+        this.playBrushHat(t, s % 8 === 7, s % 2 === 0 ? 0.015 : 0.024, 0.2);
+      } else if (s % 8 === 0) {
+        this.playStudioKick(t, 0.14);
       }
-      this.playBrushHat(t, s % 8 === 7, s % 2 === 0 ? 0.015 : 0.024, 0.2);
 
-      // High soaring climax lead (peaks at 18..21s as McLaren pulls alongside)
       const climaxMelody: Record<number, { n: number; d: number }> = {
         120: { n: 74, d: 0.55 }, 126: { n: 72, d: 0.35 }, 130: { n: 69, d: 0.55 },
         136: { n: 70, d: 0.45 }, 140: { n: 72, d: 0.45 }, 144: { n: 74, d: 0.55 },
-        150: { n: 77, d: 0.62 }, 156: { n: 76, d: 0.45 }, 160: { n: 74, d: 0.45 },
-        164: { n: 72, d: 0.45 }, 168: { n: 76, d: 0.95 },
+        150: { n: 77, d: 0.85 }, 169: { n: 81, d: 0.75 }, 176: { n: 79, d: 0.5 },
+        182: { n: 77, d: 0.5 }, 186: { n: 76, d: 0.7 },
       };
       if (s in climaxMelody) {
         const m = climaxMelody[s];
-        this.playExpressiveLead(t, m.n, m.d, 0.062, -0.05, true);
+        this.playExpressiveLead(t, m.n, m.d, 0.064, -0.05, true);
       }
       return;
     }
 
-    // PHASE 5 (22..28s => steps 176..223): Triumphant Finale + GP Legacy Logo Reveal at 24.4s (step ~195)
-    if (s === 176) {
+    // PHASE 5 (24..29s => steps 192..231): Low lateral pull-away + GP Legacy Logo Reveal at 26.25s (step 210)
+    if (s === 192) {
       this.playCinematicBoomAndCrash(t, true);
-      this.playWarmPad(t, [46, 53, 57, 62], 2.1, 0.075, 1300, 720, 0.88); // Bbmaj7
-      this.playWarmBass(t, 34, 1.9, 0.14, 340);
-      this.playExpressiveLead(t, 74, 1.85, 0.052, 0, true);
-    } else if (s === 192) {
-      // 24.0s -> Logo reveal cadence (D major triumphant chord!)
+      this.playWarmPad(t, [46, 53, 57, 62], 2.2, 0.075, 1300, 720, 0.88);
+      this.playWarmBass(t, 34, 2.0, 0.14, 340);
+      this.playExpressiveLead(t, 74, 1.9, 0.052, 0, true);
+    } else if (s === 210) {
+      // 26.25s -> Logo reveal cadence (D major triumphant chord!)
       this.playCinematicBoomAndCrash(t, true);
-      this.playWarmPad(t, [50, 57, 62, 66], 3.8, 0.082, 1450, 560, 0.92); // Dmaj!
+      this.playWarmPad(t, [50, 57, 62, 66], 3.8, 0.082, 1450, 560, 0.92);
       this.playWarmBass(t, 38, 3.2, 0.145, 290);
       this.playExpressiveLead(t, 74, 2.4, 0.048, 0, false);
       this.playCinematicPianoNote(t, 74, 2.8, 0.055, -0.2);
       this.playCinematicPianoNote(t + 0.08, 78, 2.7, 0.048, 0.2);
       this.playCinematicPianoNote(t + 0.16, 81, 2.6, 0.045, 0);
-    } else if (s === 204) {
+    } else if (s === 220) {
       this.playCinematicPianoNote(t, 86, 2.2, 0.044, 0.18);
     }
   }

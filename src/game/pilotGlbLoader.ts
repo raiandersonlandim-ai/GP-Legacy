@@ -1612,12 +1612,12 @@ function attachNonDriverHeadAccessories(
   if (useGoggles) {
     const goggles = new THREE.Mesh(
       geos.goggles,
-      new THREE.MeshPhysicalMaterial({
+      new THREE.MeshStandardMaterial({
         color: '#e0f2fe',
         transparent: true,
         opacity: 0.55,
         roughness: 0.1,
-        clearcoat: 0.85,
+        metalness: 0.15,
       })
     );
     goggles.position.set(0, 0.054, 0.094);
@@ -1798,13 +1798,11 @@ function customizeGlbPilotAppearance(
 
     if (isVisorGlass) {
       const visorStyle = getGlbVisorMaterialStyle(driver.helmet.visorTint);
-      const visorMat = new THREE.MeshPhysicalMaterial({
+      const visorMat = new THREE.MeshStandardMaterial({
         name: 'custom_glb_visor',
         color: visorStyle.color,
         roughness: 0.08,
-        metalness: 0.42,
-        clearcoat: 0.92,
-        clearcoatRoughness: 0.06,
+        metalness: 0.48,
         transparent: true,
         opacity: options?.visorOpen ? Math.min(0.45, visorStyle.opacity) : visorStyle.opacity,
         envMapIntensity: 1.15,

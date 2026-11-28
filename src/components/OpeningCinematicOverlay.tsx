@@ -55,19 +55,6 @@ async function findExistingAudioFromList(
   return null;
 }
 
-const VISOR_DROPLETS = [
-  { x: 14, y: 24, len: 26, op: 0.48 },
-  { x: 22, y: 64, len: 34, op: 0.42 },
-  { x: 31, y: 19, len: 20, op: 0.38 },
-  { x: 43, y: 74, len: 28, op: 0.45 },
-  { x: 58, y: 22, len: 24, op: 0.40 },
-  { x: 69, y: 68, len: 32, op: 0.46 },
-  { x: 78, y: 28, len: 22, op: 0.44 },
-  { x: 86, y: 58, len: 30, op: 0.48 },
-  { x: 9, y: 48, len: 36, op: 0.52 },
-  { x: 91, y: 42, len: 36, op: 0.50 },
-];
-
 export const OpeningCinematicOverlay: React.FC<OpeningCinematicOverlayProps> = ({
   frameState,
   isMobile,
@@ -181,10 +168,6 @@ export const OpeningCinematicOverlay: React.FC<OpeningCinematicOverlayProps> = (
     [viewport.w, viewport.h]
   );
 
-  // Smooth ping-pong wiper rotation across top visor (-52 deg .. +52 deg)
-  const wiperSwing = Math.sin(frameState.wiperPhase * Math.PI * 2);
-  const wiperAngleDeg = wiperSwing * 50;
-
   return (
     <div
       role="button"
@@ -193,89 +176,48 @@ export const OpeningCinematicOverlay: React.FC<OpeningCinematicOverlayProps> = (
       onClick={onSkip}
       className="fixed inset-0 z-[52] select-none overflow-hidden cursor-pointer"
     >
-      {/* First-person helmet visor rim, rain streaks, and wiper */}
+      {/* First-person helmet visor rim (no wiper, no tear-off; visor droplets come from 2D desktop canvas) */}
       {frameState.isFirstPerson && (
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0"
           style={{
             boxShadow: isMobile
-              ? 'inset 0 0 70px 26px rgba(4, 7, 13, 0.88)'
-              : 'inset 0 0 110px 44px rgba(4, 7, 13, 0.92)',
+              ? 'inset 0 0 64px 22px rgba(4, 7, 13, 0.84)'
+              : 'inset 0 0 116px 46px rgba(4, 7, 13, 0.92)',
           }}
         >
-          {/* Helmet upper brow & tear-off visor strip */}
-          <div className="absolute top-7 sm:top-10 inset-x-0 h-14 bg-gradient-to-b from-[#04060b] via-[#0a0f18]/80 to-transparent" />
-          {/* Helmet lower chin bar silhouette */}
-          <div className="absolute bottom-7 sm:bottom-10 inset-x-0 h-10 bg-gradient-to-t from-[#04060b] via-[#090d16]/75 to-transparent" />
+          <div className="pointer-events-none absolute top-7 sm:top-9 inset-x-0 h-8 bg-gradient-to-b from-[#04060b]/85 to-transparent" />
+          <div className="pointer-events-none absolute bottom-7 sm:bottom-9 inset-x-0 h-8 bg-gradient-to-t from-[#04060b]/85 to-transparent" />
 
-          {/* Visor raindrops */}
-          <svg
-            viewBox="0 0 100 100"
-            preserveAspectRatio="none"
-            className="absolute inset-0 w-full h-full opacity-80"
-          >
-            <defs>
-              <linearGradient id="visorDropGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="rgba(224,242,254,0.05)" />
-                <stop offset="65%" stopColor="rgba(224,242,254,0.55)" />
-                <stop offset="100%" stopColor="rgba(255,255,255,0.85)" />
-              </linearGradient>
-            </defs>
-            {VISOR_DROPLETS.map((d, idx) => {
-              const speedScale = Math.max(0.7, frameState.cameraSpeedKmh / 225);
-              const driftY = ((frameState.elapsedSec * 16 * speedScale + idx * 11) % 26) - 8;
-              const driftX = (idx % 2 === 0 ? -1 : 1) * Math.sin(frameState.elapsedSec * 2.2 + idx) * (1.1 + frameState.buffetIntensity * 1.4);
-              // Clear droplets briefly as wiper blade sweeps over their horizontal angle
-              const dropAngleDeg = (d.x - 50) * 1.05;
-              const wiperDist = Math.abs(wiperAngleDeg - dropAngleDeg);
-              const wipedFade = wiperDist < 9 ? 0.15 + (wiperDist / 9) * 0.85 : 1;
-              const streakLen = d.len * (0.24 + 0.08 * speedScale);
-              return (
-                <g key={idx} opacity={d.op * wipedFade}>
-                  <line
-                    x1={d.x}
-                    y1={d.y + driftY * 0.3}
-                    x2={d.x + driftX}
-                    y2={d.y + driftY * 0.3 + streakLen}
-                    stroke="url(#visorDropGrad)"
-                    strokeWidth="0.34"
-                    strokeLinecap="round"
-                  />
-                  <circle
-                    cx={d.x + driftX}
-                    cy={d.y + driftY * 0.3 + streakLen}
-                    r="0.36"
-                    fill="rgba(226,242,255,0.78)"
-                  />
-                </g>
-              );
-            })}
-          </svg>
-
-          {/* Subtle aerodynamic spray mist along visor edges during slipstream/overtake */}
-          {frameState.buffetIntensity > 0.08 && (
+          {/* Subtle aerodynamic spray mist along visor edges during slipstream/launch */}
+          {!isMobile && frameState.buffetIntensity > 0.08 && (
             <div
               className="absolute inset-0"
               style={{
                 opacity: Math.min(0.42, frameState.buffetIntensity * 0.45),
                 background:
-                  'radial-gradient(circle at 50% 50%, transparent 45%, rgba(203,225,245,0.34) 100%)',
+                  'radial-gradient(circle at 50% 50%, transparent 48%, rgba(203,225,245,0.32) 100%)',
               }}
             />
           )}
-
-          {/* Animated wiper blade sweeping across the visor */}
-          <div
-            className="absolute left-1/2 bottom-[10%] w-1.5 origin-bottom"
-            style={{
-              height: isMobile ? '46%' : '54%',
-              transform: `translateX(-50%) rotate(${wiperAngleDeg}deg)`,
-            }}
-          >
-            <div className="w-full h-full rounded-full bg-gradient-to-t from-slate-900/95 via-slate-800/80 to-slate-400/50 shadow-[0_0_8px_rgba(0,0,0,0.8)]" />
-          </div>
         </div>
+      )}
+
+      {/* Subtle shallow depth-of-field radial softness on high desktop profiles during Senna helmet close-up */}
+      {frameState.showCloseupDof && !isMobile && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0"
+          style={{
+            backdropFilter: 'blur(3.2px)',
+            WebkitBackdropFilter: 'blur(3.2px)',
+            maskImage:
+              'radial-gradient(circle at 50% 48%, transparent 24%, rgba(0,0,0,0.68) 62%, black 100%)',
+            WebkitMaskImage:
+              'radial-gradient(circle at 50% 48%, transparent 24%, rgba(0,0,0,0.68) 62%, black 100%)',
+          }}
+        />
       )}
 
       {/* Desktop rearview mirror housing framing the live rear camera viewport (15..22s) */}
