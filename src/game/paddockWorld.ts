@@ -29,6 +29,7 @@ import {
 import { WeatherMode } from './particles';
 import { CharacterModelRole, animateGlbPilotRig } from './pilotGlbLoader';
 import { InputState } from './physicsEngine';
+import { unregisterCharacterLod } from './characterLod';
 import {
   AtmosphericSkyRig,
   createAtmosphericSkyDome,
@@ -151,16 +152,44 @@ function createSeededRandom(seedInit: number): () => number {
   };
 }
 
+let cachedRainDropPointTex: THREE.CanvasTexture | null = null;
+function getSharedRainDropPointTexture(): THREE.CanvasTexture {
+  if (cachedRainDropPointTex) return cachedRainDropPointTex;
+  const canvas = document.createElement('canvas');
+  canvas.width = 32;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createLinearGradient(16, 4, 16, 60);
+  grad.addColorStop(0.0, 'rgba(224,242,254,0.0)');
+  grad.addColorStop(0.25, 'rgba(224,242,254,0.65)');
+  grad.addColorStop(0.7, 'rgba(186,230,253,0.92)');
+  grad.addColorStop(1.0, 'rgba(186,230,253,0.0)');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.ellipse(16, 32, 3.2, 26, 0, 0, Math.PI * 2);
+  ctx.fill();
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.userData = { isSharedTexture: true, isSharedGlbResource: true };
+  tex.needsUpdate = true;
+  cachedRainDropPointTex = tex;
+  return tex;
+}
+
 function disposeGroupTree(root: THREE.Object3D) {
   const geometries = new Set<THREE.BufferGeometry>();
   const materials = new Set<THREE.Material>();
   const textures = new Set<THREE.Texture>();
 
   root.traverse((obj) => {
+    if (obj.userData?.characterLodEntry) {
+      unregisterCharacterLod(obj);
+    }
     const mesh = obj as THREE.Mesh;
     if (
       mesh.geometry &&
       !mesh.geometry.userData?.isSharedGlbResource &&
+      !mesh.geometry.userData?.isSharedGeometry &&
       !geometries.has(mesh.geometry)
     ) {
       geometries.add(mesh.geometry);
@@ -169,7 +198,7 @@ function disposeGroupTree(root: THREE.Object3D) {
     if (mat) {
       const mats = Array.isArray(mat) ? mat : [mat];
       mats.forEach((m) => {
-        if (!m || m.userData?.isSharedGlbResource) return;
+        if (!m || m.userData?.isSharedGlbResource || m.userData?.isSharedMaterial) return;
         if (!materials.has(m)) {
           materials.add(m);
           const rec = m as unknown as Record<string, unknown>;
@@ -2222,7 +2251,14 @@ export function buildKartIntroWorld(
   rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
   const rainPts = new THREE.Points(
     rainGeo,
-    new THREE.PointsMaterial({ color: '#bae6fd', size: 0.24, transparent: true, opacity: 0.65 })
+    new THREE.PointsMaterial({
+      map: getSharedRainDropPointTexture(),
+      color: '#bae6fd',
+      size: 0.34,
+      transparent: true,
+      opacity: 0.62,
+      depthWrite: false,
+    })
   );
   root.add(rainPts);
 
@@ -3180,7 +3216,7 @@ export function buildStoryChapterCutsceneWorld(
     randomInitialYaw: true,
     teamLivery: partnerIsRival ? chapterRivalLivery : chapterHeroLivery,
     seed: 602,
-    isHeroPilot: false,
+    isHeroPilot: true,
     isBackgroundStatic: options?.animateBackgroundCharacters === false,
   });
   if (kartInfra) {
@@ -3282,7 +3318,14 @@ export function buildStoryChapterCutsceneWorld(
     rainGeo.setAttribute('position', new THREE.BufferAttribute(arr, 3));
     const pts = new THREE.Points(
       rainGeo,
-      new THREE.PointsMaterial({ color: '#bae6fd', size: 0.22, transparent: true, opacity: 0.65 })
+      new THREE.PointsMaterial({
+        map: getSharedRainDropPointTexture(),
+        color: '#bae6fd',
+        size: 0.32,
+        transparent: true,
+        opacity: 0.62,
+        depthWrite: false,
+      })
     );
     root.add(pts);
   }

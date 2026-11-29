@@ -22,7 +22,7 @@ import {
   setCarWheelCompoundVisual,
   updateCarVisuals,
 } from './carBuilder';
-import { countObjectsTriangles, registerCharacterLod } from './characterLod';
+import { countObjectsTriangles, registerCharacterLod, unregisterCharacterLod } from './characterLod';
 import {
   TeamLiveryDef,
   getCachedTeamCrewUniformTexture,
@@ -1350,14 +1350,21 @@ function disposeGroupDeep(root: THREE.Object3D, extraTextures: THREE.Texture[] =
   ] as const;
 
   root.traverse((obj) => {
+    if (obj.userData?.characterLodEntry) {
+      unregisterCharacterLod(obj);
+    }
     const mesh = obj as THREE.Mesh;
-    if (mesh.geometry && !mesh.geometry.userData?.isSharedGlbResource) {
+    if (
+      mesh.geometry &&
+      !mesh.geometry.userData?.isSharedGlbResource &&
+      !mesh.geometry.userData?.isSharedGeometry
+    ) {
       mesh.geometry.dispose();
     }
     const mat = mesh.material;
     const list = Array.isArray(mat) ? mat : mat ? [mat] : [];
     list.forEach((m) => {
-      if (!m || m.userData?.isSharedGlbResource) return;
+      if (!m || m.userData?.isSharedGlbResource || m.userData?.isSharedMaterial) return;
       const rec = m as unknown as Record<string, THREE.Texture | undefined>;
       for (const k of texKeys) {
         const tex = rec[k];

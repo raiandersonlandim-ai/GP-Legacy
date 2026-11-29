@@ -1730,72 +1730,81 @@ class RaceNarrator {
         };
         refreshSafetyTimer(14000);
 
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (cfg.token !== this.activeToken || this.muted) {
-            void reader.cancel().catch(() => {});
-            break;
-          }
-          if (!value || value.length === 0) continue;
-
-          let bytes: Uint8Array;
-          if (pendingByte !== null) {
-            bytes = new Uint8Array(value.length + 1);
-            bytes[0] = pendingByte;
-            bytes.set(value, 1);
-            pendingByte = null;
-          } else {
-            bytes = value;
-          }
-
-          const usableLen = bytes.length - (bytes.length % 2);
-          if (bytes.length % 2 === 1) {
-            pendingByte = bytes[bytes.length - 1];
-          }
-          if (usableLen < 2) continue;
-
-          const sampleCount = usableLen / 2;
-          const samples = new Float32Array(sampleCount);
-          const view = new DataView(bytes.buffer, bytes.byteOffset, usableLen);
-          for (let i = 0; i < sampleCount; i++) {
-            samples[i] = view.getInt16(i * 2, true) / 32768;
-          }
-
-          floatChunks.push(samples);
-          totalSamples += sampleCount;
-
-          const chunkBuf = ctx.createBuffer(1, sampleCount, 24000);
-          chunkBuf.getChannelData(0).set(samples);
-
-          const src = ctx.createBufferSource();
-          src.buffer = chunkBuf;
-          src.connect(dest);
-          this.activeSources.add(src);
-          src.onended = () => {
-            this.activeSources.delete(src);
-            try {
-              src.disconnect();
-            } catch {
-              // ignore
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (cfg.token !== this.activeToken || this.muted) {
+              void reader.cancel().catch(() => {});
+              break;
             }
-            if (cfg.token === this.activeToken && this.activeSources.size === 0) {
-              this.clearSpeechSafetyTimer();
-              this.isSpeakingAudio = false;
-              this.scheduleQueueDrain(120);
+            if (!value || value.length === 0) continue;
+
+            let bytes: Uint8Array;
+            if (pendingByte !== null) {
+              bytes = new Uint8Array(value.length + 1);
+              bytes[0] = pendingByte;
+              bytes.set(value, 1);
+              pendingByte = null;
+            } else {
+              bytes = value;
             }
-          };
 
-          const startAt = Math.max(nextStartTime, ctx.currentTime + 0.015);
-          src.start(startAt);
-          nextStartTime = startAt + chunkBuf.duration;
-          refreshSafetyTimer(Math.ceil((nextStartTime - ctx.currentTime) * 1000) + 1200);
+            const usableLen = bytes.length - (bytes.length % 2);
+            if (bytes.length % 2 === 1) {
+              pendingByte = bytes[bytes.length - 1];
+            }
+            if (usableLen < 2) continue;
 
-          if (!started) {
-            started = true;
-            this.serverTtsSuccessCount++;
-            cfg.onStarted();
+            const sampleCount = usableLen / 2;
+            const samples = new Float32Array(sampleCount);
+            const view = new DataView(bytes.buffer, bytes.byteOffset, usableLen);
+            for (let i = 0; i < sampleCount; i++) {
+              samples[i] = view.getInt16(i * 2, true) / 32768;
+            }
+
+            floatChunks.push(samples);
+            totalSamples += sampleCount;
+
+            const chunkBuf = ctx.createBuffer(1, sampleCount, 24000);
+            chunkBuf.getChannelData(0).set(samples);
+
+            const src = ctx.createBufferSource();
+            src.buffer = chunkBuf;
+            src.connect(dest);
+            this.activeSources.add(src);
+            src.onended = () => {
+              this.activeSources.delete(src);
+              try {
+                src.disconnect();
+              } catch {
+                // ignore
+              }
+              if (cfg.token === this.activeToken && this.activeSources.size === 0) {
+                this.clearSpeechSafetyTimer();
+                this.isSpeakingAudio = false;
+                this.scheduleQueueDrain(120);
+              }
+            };
+
+            const startAt = Math.max(nextStartTime, ctx.currentTime + 0.015);
+            src.start(startAt);
+            nextStartTime = startAt + chunkBuf.duration;
+            refreshSafetyTimer(Math.ceil((nextStartTime - ctx.currentTime) * 1000) + 1200);
+
+            if (!started) {
+              started = true;
+              this.serverTtsSuccessCount++;
+              cfg.onStarted();
+            }
           }
+        } catch (streamErr) {
+          void reader.cancel().catch(() => {});
+          if (!started && cfg.token === this.activeToken) {
+            this.clearSpeechSafetyTimer();
+            this.isSpeakingAudio = false;
+          }
+          throw streamErr;
         }
 
         if (totalSamples > 0 && cfg.token === this.activeToken && !this.muted) {
@@ -1820,6 +1829,10 @@ class RaceNarrator {
 
       return false;
     } catch {
+      if (cfg.token === this.activeToken && this.activeSources.size === 0) {
+        this.clearSpeechSafetyTimer();
+        this.isSpeakingAudio = false;
+      }
       return false;
     } finally {
       window.clearTimeout(timeoutId);

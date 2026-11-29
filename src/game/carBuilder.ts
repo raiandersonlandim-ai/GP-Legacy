@@ -3604,7 +3604,7 @@ function getIrisTexture(eyeColor: string): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
-  tex.userData = { ...(tex.userData || {}), isSharedTexture: true };
+  tex.userData = { ...(tex.userData || {}), isSharedTexture: true, isSharedGlbResource: true };
   sharedIrisTextureCache.set(key, tex);
   return tex;
 }
@@ -4386,6 +4386,9 @@ export function getSculptedCharacterGeoPack(): SculptedCharacterGeoPack {
     thumbHigh: new THREE.CapsuleGeometry(0.0086, 0.024, 4, 12),
     thumbMed: new THREE.CapsuleGeometry(0.0092, 0.024, 3, 8),
   };
+  (Object.values(cachedSculptedCharGeoPack) as THREE.BufferGeometry[]).forEach((geo) => {
+    geo.userData = { ...(geo.userData || {}), isSharedGlbResource: true, isSharedGeometry: true };
+  });
   return cachedSculptedCharGeoPack;
 }
 
@@ -4900,7 +4903,7 @@ export function buildDetailedHelmetAssembly(opts: {
   sharedSuitFabricDetails.normalMap,
   sharedSuitFabricDetails.roughnessMap,
 ].forEach((tex) => {
-  tex.userData = { ...(tex.userData || {}), isSharedTexture: true };
+  tex.userData = { ...(tex.userData || {}), isSharedTexture: true, isSharedGlbResource: true };
 });
 
 export function getTireCompoundColor(compound: TireCompound): string {
@@ -8856,6 +8859,7 @@ export function buildCar3D(
           medium: countObjectsTriangles(medLodObjs),
           low: countObjectsTriangles(lowLodObjs),
         },
+        isHero: isHeroCockpitPilot,
       });
     } catch {
       // Fallback to simple capsule cockpit driver if sculpted assembly fails
@@ -12355,8 +12359,15 @@ export function buildWalkingCharacter3D(options: {
     );
     pelvisM.scale.z = 0.68 * bodyScaleZ;
     pelvisM.position.set(0, 0.03, 0);
+    const pelvisL = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.182 * bodyScaleX, 0.170 * bodyScaleX, 0.15, 8),
+      pantsMat
+    );
+    pelvisL.scale.z = 0.68 * bodyScaleZ;
+    pelvisL.position.set(0, 0.03, 0);
     highObjs.push(pelvisH);
     medObjs.push(pelvisM);
+    lowObjs.push(pelvisL);
 
     const beltH = new THREE.Mesh(
       new THREE.CylinderGeometry(0.178 * bodyScaleX, 0.178 * bodyScaleX, 0.052, 24),
@@ -12370,7 +12381,7 @@ export function buildWalkingCharacter3D(options: {
     );
     beltBuckle.position.set(0, 0.09, 0.126 * bodyScaleZ);
     highObjs.push(beltH, beltBuckle);
-    pelvis.add(pelvisH, pelvisM, beltH, beltBuckle);
+    pelvis.add(pelvisH, pelvisM, pelvisL, beltH, beltBuckle);
 
     const torso = new THREE.Group();
     torso.name = 'torso';
@@ -12741,6 +12752,8 @@ export function buildWalkingCharacter3D(options: {
         medium: countObjectsTriangles(medObjs),
         low: countObjectsTriangles(lowObjs),
       },
+      isHero: Boolean(options.isHeroPilot),
+      minTier: options.isHeroPilot ? 'high' : !options.isBackgroundStatic ? 'medium' : undefined,
       onTierChange: onLodTierChange,
     });
     return { root, legL, legR, armL, armR, headGroup };
@@ -12960,8 +12973,15 @@ export function buildDriverShowcase3D(
     );
     pelvisM.scale.z = 0.70 * bodyScaleZ;
     pelvisM.position.set(0, 0.88, 0);
+    const pelvisL = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.186 * bodyScaleX, 0.172 * bodyScaleX, 0.16, 8),
+      suitMat
+    );
+    pelvisL.scale.z = 0.70 * bodyScaleZ;
+    pelvisL.position.set(0, 0.88, 0);
     highObjs.push(pelvisH);
     medObjs.push(pelvisM);
+    lowObjs.push(pelvisL);
 
     const torso = new THREE.Group();
     torso.name = 'torso';
@@ -13182,7 +13202,7 @@ export function buildDriverShowcase3D(
       headGroup.rotation.x = 0.36;
     }
 
-    root.add(pelvisH, pelvisM, upperBody);
+    root.add(pelvisH, pelvisM, pelvisL, upperBody);
     root.userData = { ...root.userData, headGroup, armL, armR, legL, legR, torso, poseMode };
     root.scale.setScalar(heightScale);
 
@@ -13197,6 +13217,7 @@ export function buildDriverShowcase3D(
         const localShiftY = box.min.y / (heightScale || 1);
         pelvisH.position.y -= localShiftY;
         pelvisM.position.y -= localShiftY;
+        pelvisL.position.y -= localShiftY;
         upperBody.position.y -= localShiftY;
         legL.position.y -= localShiftY;
         legR.position.y -= localShiftY;
@@ -13211,6 +13232,8 @@ export function buildDriverShowcase3D(
         medium: countObjectsTriangles(medObjs),
         low: countObjectsTriangles(lowObjs),
       },
+      isHero: true,
+      minTier: 'high',
       onTierChange: onLodTierChange,
     });
     return root;

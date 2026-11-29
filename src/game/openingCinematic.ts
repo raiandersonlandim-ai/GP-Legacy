@@ -14,6 +14,7 @@ import {
   createAtmosphericSkyDome,
 } from './sceneryArchitecture';
 import { CharacterDef } from '../types/game';
+import { unregisterCharacterLod } from './characterLod';
 
 export const OPENING_CINEMATIC_DURATION_SEC = 29;
 
@@ -126,19 +127,32 @@ function disposeHierarchy(obj: THREE.Object3D): void {
   const textures = new Set<THREE.Texture>();
 
   obj.traverse((child) => {
+    if (child.userData?.characterLodEntry) {
+      unregisterCharacterLod(child);
+    }
     const mesh = child as THREE.Mesh | THREE.Points;
-    if (mesh.geometry) {
+    if (
+      mesh.geometry &&
+      !mesh.geometry.userData?.isSharedGlbResource &&
+      !mesh.geometry.userData?.isSharedGeometry
+    ) {
       geometries.add(mesh.geometry);
     }
     const rawMat = (mesh as THREE.Mesh).material;
     if (rawMat) {
       const matList = Array.isArray(rawMat) ? rawMat : [rawMat];
       for (const m of matList) {
+        if (!m || m.userData?.isSharedGlbResource || m.userData?.isSharedMaterial) {
+          continue;
+        }
         materials.add(m);
         const rec = m as unknown as Record<string, unknown>;
         for (const val of Object.values(rec)) {
           if (val && (val as THREE.Texture).isTexture) {
-            textures.add(val as THREE.Texture);
+            const tex = val as THREE.Texture;
+            if (!tex.userData?.isSharedTexture && !tex.userData?.isSharedGlbResource) {
+              textures.add(tex);
+            }
           }
         }
       }
@@ -751,9 +765,8 @@ export function buildOpeningCinematicWorld(
 
       if (entry.isCameraCar) {
         // Gentle pace + driver tries to keep up when Senna launches at 21.1s+
-        const pairingBoost = THREE.MathUtils.smoothstep(t, 17.0, 18.2) * 3.5;
         const chasePush = THREE.MathUtils.smoothstep(t, 21.1, 22.8) * 8.5;
-        desiredSpeed = (baseCruiseMps + 1.5 + pairingBoost + chasePush) * cornerSpeedFactor;
+        desiredSpeed = (baseCruiseMps + 1.5 + chasePush) * cornerSpeedFactor;
         // Stay cleanly left-of-center (-1.05m) during Scene 4 so Senna has clean 2.0m room on right
         const gentleWeave = Math.sin(t * 0.45) * 0.35 * (1 - THREE.MathUtils.smoothstep(t, 14.5, 16.5));
         desiredLat = -1.05 + gentleWeave;
@@ -878,18 +891,18 @@ export function buildOpeningCinematicWorld(
         const weavePhase = (t - 9.5) / 5.5;
         desiredLat = Math.sin(weavePhase * Math.PI * 2.6) * 2.85;
       } else if (t < 17.5) {
-        // Scene 4a (15..17.5s): McLaren approaches from rearview/right side closing gap smoothly to 0m
+        // Scene 4a (15..17.5s): McLaren approaches from rearview/right side closing gap slightly forward of 1st-person eye plane
         const kClose = THREE.MathUtils.smoothstep(t, 15.0, 17.5);
-        const targetGapM = THREE.MathUtils.lerp(17.0, 0.0, kClose);
+        const targetGapM = THREE.MathUtils.lerp(15.5, -0.55, kClose);
         const gapErrM = gapBehindCamM - targetGapM;
-        desiredSpeed = camCar.phys.speedMps + THREE.MathUtils.clamp(gapErrM * 1.45, -2.5, 16.0);
+        desiredSpeed = camCar.phys.speedMps + THREE.MathUtils.clamp(gapErrM * 1.65, -2.5, 17.5);
         const approachLat = camCar.phys.lat + THREE.MathUtils.lerp(2.75, 2.02, kClose);
         desiredLat = THREE.MathUtils.clamp(approachLat, -4.6, 4.6);
       } else if (t < 21.1) {
-        // Scene 4b (17.5..21.1s, ~3.6s): EXACT side-by-side pairing (~2.0m lateral gap, matched speed)
-        const sideMicroFloat = Math.sin((t - 17.5) * 2.1) * 0.14;
-        const gapErrM = gapBehindCamM - sideMicroFloat;
-        desiredSpeed = camCar.phys.speedMps + THREE.MathUtils.clamp(gapErrM * 2.6, -5.0, 5.0);
+        // Scene 4b (17.5..21.1s, ~3.6s): EXACT side-by-side pairing (~2.0m lateral gap, Senna's helmet ~0.45m ahead of 1st-person eye)
+        const targetPairingGapM = -0.55 + Math.sin((t - 17.5) * 2.1) * 0.12;
+        const gapErrM = gapBehindCamM - targetPairingGapM;
+        desiredSpeed = camCar.phys.speedMps + THREE.MathUtils.clamp(gapErrM * 3.0, -5.0, 5.5);
         desiredLat = THREE.MathUtils.clamp(camCar.phys.lat + 2.02, -4.6, 4.6);
       } else {
         // Scene 4c (21.1..24.0s) & Scene 5 (24.0..29.0s): Explosive launch surge & pull-away!
@@ -924,11 +937,15 @@ export function buildOpeningCinematicWorld(
           p.speedMps = Math.min(p.speedMps, camCar.phys.speedMps + 1.5);
         }
       } else if (t >= 17.5 && t < 21.1) {
-        // Lock longitudinal sync gently during the 3.6s side-by-side eye-contact sequence
+        // Lock longitudinal sync gently during the 3.6s side-by-side eye-contact sequence (~0.55m forward nose overlap)
         const postGapM = wrapDeltaS(p.s, camCar.phys.s) * trackLength;
-        if (Math.abs(postGapM) > 0.35) {
-          const correction = THREE.MathUtils.clamp(postGapM * 0.25, -0.35, 0.35);
+        const syncErrM = postGapM - (-0.55);
+        if (Math.abs(syncErrM) > 0.22) {
+          const correction = THREE.MathUtils.clamp(syncErrM * 0.35, -0.35, 0.35);
           p.s = ((p.s + correction / trackLength) % 1 + 1) % 1;
+        }
+        if (postGapM > -0.15) {
+          p.s = ((camCar.phys.s + 0.15 / trackLength) % 1 + 1) % 1;
         }
       }
 
@@ -1290,7 +1307,17 @@ export function buildOpeningCinematicWorld(
 
       if (lookBlendSide > 0.001) {
         mclarenCar.mesh.headGroup.getWorldPosition(_sennaHeadWorld);
-        _look.lerp(_sennaHeadWorld, lookBlendSide * 0.94);
+        _pos.subVectors(_sennaHeadWorld, _camTarget);
+        const fwdProj = _pos.dot(_fwd);
+        const rightProj = _pos.dot(_right);
+        const upProj = _pos.dot(_up);
+        const safeFwd = Math.max(fwdProj, Math.abs(rightProj) * 0.36, 0.45);
+        _sennaHeadWorld
+          .copy(_camTarget)
+          .addScaledVector(_fwd, safeFwd)
+          .addScaledVector(_right, rightProj)
+          .addScaledVector(_up, upProj);
+        _look.lerp(_sennaHeadWorld, lookBlendSide * 0.92);
       }
 
       camera.position.copy(_camTarget);
@@ -1301,8 +1328,8 @@ export function buildOpeningCinematicWorld(
         rearCamera.fov = 46;
         rearCamera.position
           .copy(camCar.mesh.root.position)
-          .addScaledVector(_fwd, 0.34)
-          .addScaledVector(_up, 0.96 + suspHeaveShift);
+          .addScaledVector(_fwd, -0.18)
+          .addScaledVector(_up, 1.14 + suspHeaveShift);
         _look
           .copy(rearCamera.position)
           .addScaledVector(_fwd, -26)

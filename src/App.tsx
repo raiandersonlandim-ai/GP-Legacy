@@ -77,6 +77,7 @@ import {
   preloadAllCharacterModels,
   syncGlbPilotBoneBindings,
 } from './game/pilotGlbLoader';
+import { unregisterCharacterLod, updateCharacterLODs } from './game/characterLod';
 import {
   buildTrack,
   TrackData,
@@ -618,14 +619,22 @@ function disposeObject3DResources(root: THREE.Object3D) {
   ] as const;
 
   root.traverse((obj) => {
+    if (obj.userData?.characterLodEntry) {
+      unregisterCharacterLod(obj);
+    }
     const mesh = obj as THREE.Mesh;
-    if (mesh.geometry && !mesh.geometry.userData?.isSharedGlbResource) {
+    if (
+      mesh.geometry &&
+      !mesh.geometry.userData?.isSharedGlbResource &&
+      !mesh.geometry.userData?.isSharedGeometry
+    ) {
       mesh.geometry.dispose();
     }
     const mat = (mesh as { material?: THREE.Material | THREE.Material[] }).material;
     if (mat) {
       const list = Array.isArray(mat) ? mat : [mat];
       list.forEach((m) => {
+        if (!m) return;
         const matRecord = m as unknown as Record<string, THREE.Texture | undefined>;
         for (const key of texKeys) {
           const tex = matRecord[key];
@@ -633,7 +642,7 @@ function disposeObject3DResources(root: THREE.Object3D) {
             tex.dispose();
           }
         }
-        if (!m.userData?.isSharedGlbResource) {
+        if (!m.userData?.isSharedGlbResource && !m.userData?.isSharedMaterial) {
           m.dispose();
         }
       });
@@ -3945,6 +3954,7 @@ export default function App() {
               poseMode: currentPose,
               characterRole: 'driver',
               animState: currentPose === 'f1_seated' ? 'sit' : 'idle',
+              isHeroPilot: true,
               seed: 1,
               headFactory: createHeadMesh,
             });
@@ -4125,7 +4135,7 @@ export default function App() {
           characterRole: 'engineer',
           animState: 'talk',
           randomInitialYaw: true,
-          isHeroPilot: false,
+          isHeroPilot: true,
           teamLivery: careerLivery,
           seed: 2,
           hasHeadset: true,
@@ -8123,6 +8133,7 @@ export default function App() {
         const isContextLost = Boolean(renderer.getContext()?.isContextLost?.());
         if (!isBehindAuthScreen && !isContextLost) {
           scene.overrideMaterial = null;
+          updateCharacterLODs(camera.position, activeProf);
           if (renderer.shadowMap.enabled && !isPlayingOpening) {
             shadowFrameCounterRef.current = (shadowFrameCounterRef.current + 1) & 1;
             if (shadowFrameCounterRef.current === 0) {

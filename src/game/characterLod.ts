@@ -17,6 +17,8 @@ export interface CharacterLodEntry {
     low: number;
   };
   currentTier: CharacterLodTier;
+  isHero?: boolean;
+  minTier?: CharacterLodTier;
   onTierChange?: (tier: CharacterLodTier) => void;
 }
 
@@ -79,9 +81,22 @@ export function applyCharacterLodTier(
   }
 }
 
+const TIER_RANK: Record<CharacterLodTier, number> = {
+  low: 0,
+  medium: 1,
+  high: 2,
+};
+
+function maxLodTier(a: CharacterLodTier, b?: CharacterLodTier): CharacterLodTier {
+  if (!b) return a;
+  return TIER_RANK[a] >= TIER_RANK[b] ? a : b;
+}
+
 export function registerCharacterLod(
   entry: Omit<CharacterLodEntry, 'currentTier'> & { initialTier?: CharacterLodTier }
 ): CharacterLodEntry {
+  const defaultFloor: CharacterLodTier | undefined =
+    entry.minTier ?? (entry.isHero ? 'medium' : undefined);
   const fullEntry: CharacterLodEntry = {
     root: entry.root,
     tiers: entry.tiers,
@@ -91,11 +106,18 @@ export function registerCharacterLod(
       low: Math.max(1, entry.triCounts.low),
     },
     currentTier: entry.initialTier ?? 'high',
+    isHero: Boolean(entry.isHero),
+    minTier: defaultFloor,
     onTierChange: entry.onTierChange,
   };
   registry.set(entry.root, fullEntry);
   entry.root.userData.characterLodEntry = fullEntry;
-  const startTier: CharacterLodTier = isMobileTouchDevice() ? 'low' : fullEntry.currentTier;
+  const startTier: CharacterLodTier =
+    entry.isHero || entry.minTier === 'high'
+      ? 'high'
+      : isMobileTouchDevice()
+      ? maxLodTier('low', defaultFloor)
+      : maxLodTier(fullEntry.currentTier, defaultFloor);
   fullEntry.currentTier = startTier === 'high' ? 'medium' : 'high'; // force initial apply
   applyCharacterLodTier(fullEntry, startTier);
   return fullEntry;
@@ -104,16 +126,24 @@ export function registerCharacterLod(
 export function unregisterCharacterLod(root: THREE.Object3D | null | undefined): void {
   if (!root) return;
   registry.delete(root);
+  if (root.userData?.characterLodEntry) {
+    delete root.userData.characterLodEntry;
+  }
 }
 
 export function clearCharacterLodRegistry(): void {
+  registry.forEach((_entry, root) => {
+    if (root.userData?.characterLodEntry) {
+      delete root.userData.characterLodEntry;
+    }
+  });
   registry.clear();
 }
 
 export function getActiveCharacterTriangleCount(): number {
   let total = 0;
   registry.forEach((entry) => {
-    if (!isObjectVisibleInTree(entry.root)) return;
+    if (!isAttachedToActiveScene(entry.root) || !isObjectVisibleInTree(entry.root)) return;
     total += entry.triCounts[entry.currentTier];
   });
   return total;
@@ -147,64 +177,76 @@ export function updateCharacterLODs(
   const toRemove: THREE.Object3D[] = [];
 
   registry.forEach((entry, root) => {
-    if (!root.parent && !isAttachedToActiveScene(root)) {
-      toRemove.push(root);
+    if (!isAttachedToActiveScene(root)) {
+      if (!root.parent) {
+        toRemove.push(root);
+      }
       return;
     }
     if (!isObjectVisibleInTree(root)) {
       return;
     }
-    if (forceLow) {
-      applyCharacterLodTier(entry, 'low');
-      return;
-    }
     root.getWorldPosition(_charWorldPos);
     const dist = cameraPos.distanceTo(_charWorldPos);
-    const desired: CharacterLodTier =
-      dist <= highDist ? 'high' : dist <= medDist ? 'medium' : 'low';
+    if (forceLow) {
+      let mobileTier: CharacterLodTier = 'low';
+      if (entry.minTier === 'high' || (entry.isHero && dist <= 14)) {
+        mobileTier = 'high';
+      } else if (entry.isHero || entry.minTier === 'medium') {
+        mobileTier = 'medium';
+      }
+      applyCharacterLodTier(entry, maxLodTier(mobileTier, entry.minTier));
+      return;
+    }
+    const desired: CharacterLodTier = maxLodTier(
+      dist <= highDist ? 'high' : dist <= medDist ? 'medium' : 'low',
+      entry.minTier
+    );
     _candidates.push({ entry, dist, desired });
   });
 
   for (let i = 0; i < toRemove.length; i++) {
-    registry.delete(toRemove[i]);
+    unregisterCharacterLod(toRemove[i]);
   }
 
   if (forceLow || _candidates.length === 0) return;
 
   _candidates.sort((a, b) => a.dist - b.dist);
 
-  // Reserve minimum Low-tier footprint for remaining characters so closest characters never starve distant ones beyond budget
-  let reservedLowRemaining = 0;
+  // Reserve minimum tier footprint for remaining characters so closest characters never starve distant ones beyond budget
+  let reservedFloorRemaining = 0;
   for (let i = 0; i < _candidates.length; i++) {
-    reservedLowRemaining += _candidates[i].entry.triCounts.low;
+    const floorTier = _candidates[i].entry.minTier ?? 'low';
+    reservedFloorRemaining += _candidates[i].entry.triCounts[floorTier];
   }
 
   let usedTris = 0;
   for (let i = 0; i < _candidates.length; i++) {
     const { entry, desired } = _candidates[i];
-    reservedLowRemaining -= entry.triCounts.low;
-    const availableForThis = budget - usedTris - reservedLowRemaining;
+    const floorTier = entry.minTier ?? 'low';
+    reservedFloorRemaining -= entry.triCounts[floorTier];
+    const availableForThis = budget - usedTris - reservedFloorRemaining;
 
-    let chosen: CharacterLodTier = 'low';
+    let chosen: CharacterLodTier = floorTier;
     if (desired === 'high') {
-      if (entry.triCounts.high <= availableForThis) {
+      if (entry.triCounts.high <= availableForThis || floorTier === 'high') {
         chosen = 'high';
-      } else if (entry.triCounts.medium <= availableForThis) {
+      } else if (entry.triCounts.medium <= availableForThis || floorTier === 'medium') {
         chosen = 'medium';
       } else {
         chosen = 'low';
       }
     } else if (desired === 'medium') {
-      if (entry.triCounts.medium <= availableForThis) {
+      if (entry.triCounts.medium <= availableForThis || floorTier === 'medium') {
         chosen = 'medium';
       } else {
         chosen = 'low';
       }
     } else {
-      chosen = 'low';
+      chosen = floorTier;
     }
 
     usedTris += entry.triCounts[chosen];
-    applyCharacterLodTier(entry, chosen);
+    applyCharacterLodTier(entry, maxLodTier(chosen, entry.minTier));
   }
 }

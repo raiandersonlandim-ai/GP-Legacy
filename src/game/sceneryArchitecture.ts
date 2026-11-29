@@ -5421,10 +5421,10 @@ export function createAtmosphericSkyDome(
           vec2 f = fract(starCoord) - 0.5;
           float r1 = hash21(cell);
           if (r1 > 0.962) {
+            float radius = mix(0.055, 0.11, fract(r1 * 43.17));
             vec2 jitter = (vec2(hash21(cell + 13.7), hash21(cell + 29.3)) - 0.5) * 0.62;
             float d = length(f - jitter);
-            float radius = mix(0.055, 0.11, fract(r1 * 43.17));
-            float starDisc = smoothstep(radius, radius * 0.15, d);
+            float starDisc = 1.0 - smoothstep(radius * 0.15, radius, d);
             float twinkle = 0.72 + 0.28 * sin(uTime * 2.2 + r1 * 90.0);
             vec3 starTint = mix(vec3(0.82, 0.90, 1.0), vec3(1.0, 0.95, 0.86), fract(r1 * 17.3));
             sky += starTint * starDisc * uStars * twinkle * smoothstep(0.04, 0.26, h) * 0.95;

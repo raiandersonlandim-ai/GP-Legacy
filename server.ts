@@ -760,8 +760,13 @@ async function startServer() {
 
       const cached = await getTtsCachedBase64(cacheKey);
       if (cached) {
+        const cachedBuf = Buffer.from(cached, 'base64');
+        const wavBase64 =
+          cachedBuf.length >= 12 && cachedBuf.toString('ascii', 0, 4) === 'RIFF'
+            ? cached
+            : buildWavFromPcm24kMono16(cachedBuf).toString('base64');
         return res.json({
-          audioBase64: cached,
+          audioBase64: wavBase64,
           mimeType: 'audio/wav',
           cached: true,
         });
@@ -815,9 +820,14 @@ async function startServer() {
               const audioData =
                 response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data ?? null;
               if (audioData) {
-                setTtsCache(cacheKey, audioData);
+                const rawBuf = Buffer.from(audioData, 'base64');
+                const wavBase64 =
+                  rawBuf.length >= 12 && rawBuf.toString('ascii', 0, 4) === 'RIFF'
+                    ? audioData
+                    : buildWavFromPcm24kMono16(rawBuf).toString('base64');
+                setTtsCache(cacheKey, wavBase64);
                 lastTtsErrorSummary = null;
-                return audioData;
+                return wavBase64;
               }
             } catch (err) {
               if (isQuotaOrRateLimitError(err)) {

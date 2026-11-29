@@ -460,11 +460,12 @@ export function shouldUseGlbForCharacter(opts: {
   if (!isMobile) {
     return { allowed: true };
   }
-  // No celular usa exclusivamente o nível Baixo procedural para manter orçamento móvel estrito
-  void opts;
+  if (opts.isHeroPilot || (!opts.isBackgroundStatic && opts.characterRole === 'driver')) {
+    return { allowed: true };
+  }
   return {
     allowed: false,
-    reason: 'modo celular: usando exclusivamente nível Baixo procedural',
+    reason: 'modo celular: NPC de fundo em LOD procedural leve',
   };
 }
 
@@ -2418,6 +2419,8 @@ function buildGlbLowLodSilhouette(
     armR.position.set(0.18, 0.34, 0.18);
     low.add(torso, head, armL, armR);
   } else {
+    const pelvis = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.15, 0.18, 8), suitMat);
+    pelvis.position.set(0, 0.84, 0);
     const legGeo = new THREE.CylinderGeometry(0.072, 0.056, 0.78, 6);
     const legL = new THREE.Mesh(legGeo, suitMat);
     legL.position.set(-0.11, 0.41, 0);
@@ -2432,7 +2435,7 @@ function buildGlbLowLodSilhouette(
     armR.position.set(0.24, 1.10, 0);
     const head = new THREE.Mesh(new THREE.SphereGeometry(0.125, 8, 6), headMat);
     head.position.set(0, 1.56, 0);
-    low.add(legL, legR, torso, armL, armR, head);
+    low.add(pelvis, legL, legR, torso, armL, armR, head);
   }
   low.visible = false;
   return low;
@@ -2980,6 +2983,7 @@ export function createCareerPilotGlbRig(
   try {
     const lowSilhouette = buildGlbLowLodSilhouette(resolvedDriver, poseMode, helmetOn);
     rig.add(lowSilhouette);
+    rig.userData.lowSilhouette = lowSilhouette;
 
     const headLodTiers = customHeadGroup?.userData?.headLodTiers as
       | { high?: THREE.Object3D; medium?: THREE.Object3D; low?: THREE.Object3D }
@@ -3006,7 +3010,7 @@ export function createCareerPilotGlbRig(
     };
 
     rig.traverse((o) => {
-      if (o === lowSilhouette || !(o as THREE.Mesh).isMesh || !o.visible) return;
+      if (isInsideNode(o, lowSilhouette) || !(o as THREE.Mesh).isMesh || !o.visible) return;
       if (
         isInsideNode(o, headLodTiers?.high) ||
         isInsideNode(o, headLodTiers?.medium) ||
@@ -3038,6 +3042,7 @@ export function createCareerPilotGlbRig(
     const medTris = Math.max(1200, sharedTris + medExtraTris);
     const lowTris = Math.max(120, countGeometryTriangles(lowSilhouette));
 
+    const isHeroGlb = Boolean(options?.isHeroPilot);
     registerCharacterLod({
       root: rig,
       tiers: {
@@ -3051,6 +3056,8 @@ export function createCareerPilotGlbRig(
         low: lowTris,
       },
       initialTier: 'high',
+      isHero: isHeroGlb,
+      minTier: isHeroGlb ? 'high' : !options?.isBackgroundStatic ? 'medium' : undefined,
       onTierChange: (tier) => {
         const showShared = tier !== 'low';
         for (let i = 0; i < sharedGlbObjs.length; i++) {
@@ -3156,6 +3163,10 @@ export function createCockpitGlbDriverParts(options: CareerPilotGlbOptions): {
   // Align the GLB driver helmet center directly onto buildCar3D's headGroup cockpit anchor (0, 0.055, 0.015)
   headGroup.getWorldPosition(_vPosA);
   rig.worldToLocal(_vPosA);
+  const lowSilhouette = rig.userData.lowSilhouette as THREE.Object3D | undefined;
+  if (lowSilhouette) {
+    lowSilhouette.position.set(_vPosA.x, _vPosA.y - 0.56, _vPosA.z - 0.01);
+  }
   const visualRoot = new THREE.Group();
   visualRoot.name = 'glb_cockpit_driver_root';
   rig.position.set(-_vPosA.x, -_vPosA.y - 0.03, -_vPosA.z + 0.01);

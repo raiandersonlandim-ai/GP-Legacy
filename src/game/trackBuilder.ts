@@ -24,6 +24,7 @@ import {
   TeamLiveryDef,
 } from './teamLiveries';
 import { buildSponsorAtlasTexture } from './trackSponsors';
+import { unregisterCharacterLod } from './characterLod';
 import {
   AtmosphericSkyRig,
   buildCircuitSignatureLandmarks,
@@ -7200,7 +7201,7 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
     const disposedTexs = new Set<THREE.Texture>();
 
     const disposeMat = (m: THREE.Material) => {
-      if (!m || m.userData?.isSharedGlbResource || disposedMats.has(m)) return;
+      if (!m || m.userData?.isSharedGlbResource || m.userData?.isSharedMaterial || disposedMats.has(m)) return;
       disposedMats.add(m);
       const anyM = m as unknown as Record<string, unknown>;
       for (const key of [
@@ -7232,10 +7233,14 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
 
     const disposeObj = (root: THREE.Object3D) => {
       root.traverse((obj) => {
+        if (obj.userData?.characterLodEntry) {
+          unregisterCharacterLod(obj);
+        }
         const mesh = obj as THREE.Mesh;
         if (
           mesh.geometry &&
           !mesh.geometry.userData?.isSharedGlbResource &&
+          !mesh.geometry.userData?.isSharedGeometry &&
           !disposedGeos.has(mesh.geometry)
         ) {
           disposedGeos.add(mesh.geometry);
@@ -11003,8 +11008,9 @@ function buildThemeScenery(
       floodPoolInst.userData.skipAO = true;
     }
 
+    const isTightStreetNight = themeId === 'marina_bay';
     const floodBeamInst =
-      isNight && gd.sceneryDetail !== 'very_low' && gd.sceneryDetail !== 'low'
+      isNight && !isTightStreetNight && gd.sceneryDetail !== 'very_low' && gd.sceneryDetail !== 'low'
         ? new THREE.InstancedMesh(
             new THREE.ConeGeometry(Math.min(4.2, halfW * 0.58), 1.0, 18, 1, true),
             createFloodlightBeamMaterial(0.075),
@@ -13470,7 +13476,12 @@ function buildThemeScenery(
           dummy.updateMatrix();
           nightPoolMats.push(dummy.matrix.clone());
 
-          if (gd.sceneryDetail !== 'very_low' && gd.sceneryDetail !== 'low') {
+          if (
+            themeId !== 'monaco' &&
+            themeId !== 'marina_bay' &&
+            gd.sceneryDetail !== 'very_low' &&
+            gd.sceneryDetail !== 'low'
+          ) {
             _beamHead.set(tx, ty + 18.85, tz);
             _beamTarget.set(pt.x, pt.y + 0.3, pt.z);
             _beamDir.subVectors(_beamTarget, _beamHead);
