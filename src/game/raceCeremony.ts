@@ -1190,38 +1190,74 @@ function buildRiggedCrewPerson(opts: {
         medium: countObjectsTriangles(medObjs),
         low: countObjectsTriangles(lowObjs),
       },
+      isHero: Boolean(opts.isHeroPilot),
+      minTier: opts.isHeroPilot ? 'high' : !opts.isBackgroundStatic ? 'medium' : undefined,
     });
     return { root, armL, armR, head, torso, legL, legR };
   } catch {
-    // Fallback simple procedural crew person preserving headGroup / armL / armR / torso
+    // Connected anatomical crew fallback preserving headGroup / armL / armR / torso
     root.clear();
+    const belt = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.165 * bodyScaleX, 0.155 * bodyScaleX, 0.14, 10),
+      pantsMat
+    );
+    belt.scale.z = bodyScaleZ * 0.72;
+    belt.position.set(0, 0.85, 0);
+    root.add(belt);
     [-0.1 * bodyScaleX, 0.1 * bodyScaleX].forEach((lx) => {
       const leg = new THREE.Mesh(
-        new THREE.CapsuleGeometry(0.072 * bodyScaleX, 0.56, 4, 8),
+        new THREE.CapsuleGeometry(0.072 * bodyScaleX, 0.58, 6, 8),
         pantsMat
       );
-      leg.position.set(lx, 0.43, 0);
-      root.add(leg);
+      leg.position.set(lx, 0.44, 0);
+      const boot = new THREE.Mesh(
+        new THREE.BoxGeometry(0.105, 0.095, 0.2),
+        new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.72 })
+      );
+      boot.position.set(lx, 0.05, 0.036);
+      root.add(leg, boot);
     });
     const torso = new THREE.Group();
     torso.name = 'torso';
     torso.position.set(0, 0.86, 0);
-    const chest = new THREE.Mesh(new THREE.CapsuleGeometry(0.185, 0.36, 4, 8), suitMat);
+    const chest = new THREE.Mesh(new THREE.CapsuleGeometry(0.185, 0.36, 6, 10), suitMat);
     chest.scale.set(bodyScaleX * 1.04, 1.0, bodyScaleZ * 0.72);
-    chest.position.y = 0.25;
-    torso.add(chest);
+    chest.position.y = 0.26;
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.054, 0.064, 0.14, 10), skinMat);
+    neck.position.y = 0.57;
+    torso.add(chest, neck);
     const head = new THREE.Group();
     head.name = 'headGroup';
-    head.position.set(0, 0.70, 0);
-    head.add(new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6), skinMat));
+    head.position.set(0, 0.69, 0);
+    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.112, 10, 8), skinMat);
+    head.add(skull);
+    if (opts.hasHelmet) {
+      const visor = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.118, 0.116, 0.06, 10, 1, false, -1.0, 2.0),
+        new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.14, metalness: 0.7 })
+      );
+      visor.position.set(0, 0.01, 0.016);
+      head.add(visor);
+    } else {
+      const crown = new THREE.Mesh(
+        new THREE.SphereGeometry(0.118, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.54),
+        new THREE.MeshStandardMaterial({
+          color: opts.hasCap ? opts.accentColor : opts.hairColor || '#292524',
+          roughness: 0.74,
+        })
+      );
+      crown.position.set(0, 0.018, -0.006);
+      head.add(crown);
+    }
     torso.add(head);
     const makeSimpleArm = (side: number, name: string) => {
       const p = new THREE.Group();
       p.name = name;
-      p.position.set(side * 0.25 * bodyScaleX, 0.46, 0);
-      const am = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.36, 4, 8), suitMat);
+      p.position.set(side * 0.24 * bodyScaleX, 0.46, 0);
+      const sh = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 8), suitMat);
+      const am = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.36, 6, 8), suitMat);
       am.position.set(side * 0.015, -0.22, 0.02);
-      p.add(am);
+      p.add(sh, am);
       return p;
     };
     const armL = makeSimpleArm(-1, 'armL');

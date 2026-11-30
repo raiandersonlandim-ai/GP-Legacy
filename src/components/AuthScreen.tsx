@@ -4,6 +4,7 @@ import {
   ArrowRight,
   CheckCircle2,
   Cloud,
+  ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
@@ -17,6 +18,8 @@ import { SafeTextInput } from './SafeTextInput';
 import { GameLogo } from './GameLogo';
 import {
   enterGuestMode,
+  FIREBASE_AUTH_PROVIDERS_URL,
+  FIREBASE_PROJECT_ID,
   loginAccount,
   loginWithGoogle,
   registerAccount,
@@ -292,7 +295,20 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
               className="mb-4 mobile-land:mb-2.5 p-3 mobile-land:p-2 rounded-xl bg-rose-950/80 border border-rose-500/60 text-rose-200 text-xs font-semibold flex items-start gap-2"
             >
               <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-              <span>{errorMsg}</span>
+              <div className="space-y-1.5">
+                <div>{errorMsg}</div>
+                {errorMsg.includes(FIREBASE_PROJECT_ID) && (
+                  <a
+                    href={FIREBASE_AUTH_PROVIDERS_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-[11px] font-bold text-amber-300 hover:text-amber-200 underline underline-offset-2"
+                  >
+                    <span>Abrir Sign-in method de {FIREBASE_PROJECT_ID}</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                  </a>
+                )}
+              </div>
             </div>
           )}
 

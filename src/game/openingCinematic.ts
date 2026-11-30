@@ -242,13 +242,18 @@ function createSoftParticleTexture(kind: 'spray' | 'rain' | 'spark'): THREE.Canv
   ctx.clearRect(0, 0, w, h);
 
   if (kind === 'rain') {
-    const grad = ctx.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0, 'rgba(203,230,255,0)');
-    grad.addColorStop(0.25, 'rgba(216,238,255,0.62)');
-    grad.addColorStop(0.75, 'rgba(241,248,255,0.92)');
+    const grad = ctx.createLinearGradient(w * 0.68, 0, w * 0.32, h);
+    grad.addColorStop(0, 'rgba(218,236,255,0)');
+    grad.addColorStop(0.28, 'rgba(224,240,255,0.48)');
+    grad.addColorStop(0.74, 'rgba(244,250,255,0.78)');
     grad.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(w * 0.25, 0, w * 0.5, h);
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = 1.6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(w * 0.68, 2);
+    ctx.lineTo(w * 0.32, h - 2);
+    ctx.stroke();
   } else if (kind === 'spark') {
     const grad = ctx.createRadialGradient(w * 0.5, h * 0.5, 1, w * 0.5, h * 0.5, w * 0.48);
     grad.addColorStop(0, 'rgba(255,250,210,1)');
@@ -701,10 +706,10 @@ export function buildOpeningCinematicWorld(
   rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPositions, 3));
   const rainMat = new THREE.PointsMaterial({
     map: rainTex,
-    color: '#dbeafe',
-    size: isMobile ? 0.54 : 0.64,
+    color: '#e2efff',
+    size: isMobile ? 0.44 : 0.52,
     transparent: true,
-    opacity: 0.58,
+    opacity: 0.38,
     depthWrite: false,
   });
   const rainPoints = new THREE.Points(rainGeo, rainMat);

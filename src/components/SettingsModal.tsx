@@ -981,7 +981,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   Gotas na tela (Chuva na Lente / Viseira)
                 </span>
                 <span className="text-[11px] text-slate-400">
-                  Gotas dinâmicas com vento e limpador no cockpit/capô em corridas com chuva.
+                  Gotas dinâmicas com vento na viseira do capacete e câmera em corridas com chuva.
                 </span>
               </div>
               <span className="text-[10.5px] font-mono text-slate-400 shrink-0">

@@ -1,6 +1,6 @@
 {
-  "name": "GP Legacy ",
-  "description": "",
+  "name": "GP Legacy",
+  "description": "GP Legacy: simulador de corrida de Fórmula 1 com Modo História de Ayrton Senna, Minha Carreira com equipes e fabricantes, 16 circuitos internacionais e telemetria completa.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

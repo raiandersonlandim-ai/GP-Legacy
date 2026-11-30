@@ -2398,44 +2398,143 @@ function buildGlbLowLodSilhouette(
   const isSeated = poseMode === 'f1_seated' || poseMode === 'kart_seated';
   const suitMat = new THREE.MeshStandardMaterial({
     color: driver.suit.primaryColor || '#dc2626',
+    roughness: 0.6,
+    metalness: 0.06,
+  });
+  const accentMat = new THREE.MeshStandardMaterial({
+    color: driver.suit.secondaryColor || '#f8fafc',
+    roughness: 0.54,
+  });
+  const bootMat = new THREE.MeshStandardMaterial({
+    color: driver.suit.bootColor || '#0f172a',
+    roughness: 0.72,
+  });
+  const gloveMat = new THREE.MeshStandardMaterial({
+    color: driver.suit.gloveColor || '#1e293b',
+    roughness: 0.65,
+  });
+  const skinMat = new THREE.MeshStandardMaterial({
+    color: driver.skinTone || '#dfa378',
     roughness: 0.62,
   });
-  const headMat = new THREE.MeshStandardMaterial({
-    color: helmetOn ? driver.helmet.baseColor || '#facc15' : driver.skinTone || '#dfa378',
-    roughness: helmetOn ? 0.32 : 0.65,
-  });
+
+  const buildHeadAssembly = (centerY: number, zOff: number) => {
+    const headPivot = new THREE.Group();
+    headPivot.position.set(0, centerY, zOff);
+
+    const neck = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.056, 0.066, 0.12, 10),
+      helmetOn ? suitMat : skinMat
+    );
+    neck.position.set(0, -0.105, -0.005);
+    const collar = new THREE.Mesh(
+      new THREE.TorusGeometry(0.088, 0.026, 8, 14),
+      accentMat
+    );
+    collar.rotation.x = Math.PI / 2;
+    collar.position.set(0, -0.135, 0);
+    headPivot.add(neck, collar);
+
+    if (helmetOn) {
+      const helmetMat = new THREE.MeshStandardMaterial({
+        color: driver.helmet.baseColor || '#facc15',
+        roughness: 0.28,
+        metalness: 0.16,
+      });
+      const visorMat = new THREE.MeshStandardMaterial({
+        color: '#0b1220',
+        roughness: 0.14,
+        metalness: 0.68,
+      });
+      const dome = new THREE.Mesh(new THREE.SphereGeometry(0.138, 12, 10), helmetMat);
+      dome.scale.set(0.95, 1.04, 1.08);
+      dome.position.set(0, 0.02, 0);
+      const chin = new THREE.Mesh(new THREE.CylinderGeometry(0.118, 0.106, 0.10, 12), helmetMat);
+      chin.scale.set(0.96, 1, 1.12);
+      chin.position.set(0, -0.045, 0.02);
+      const visor = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.135, 0.132, 0.068, 12, 1, false, -1.08, 2.16),
+        visorMat
+      );
+      visor.position.set(0, 0.018, 0.018);
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.06, 0.24), accentMat);
+      stripe.position.set(0, 0.138, -0.01);
+      headPivot.add(dome, chin, visor, stripe);
+    } else {
+      const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.114, 12, 10), skinMat);
+      cranium.scale.set(0.92, 1.08, 0.98);
+      cranium.position.set(0, 0.02, 0);
+      const hairMat = new THREE.MeshStandardMaterial({
+        color: driver.hairColor || '#292524',
+        roughness: 0.8,
+      });
+      const hairCap = new THREE.Mesh(
+        new THREE.SphereGeometry(0.119, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.58),
+        hairMat
+      );
+      hairCap.scale.set(0.95, 1.05, 1.02);
+      hairCap.position.set(0, 0.034, -0.01);
+      hairCap.rotation.x = -0.18;
+      const eyeMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.35 });
+      [-0.036, 0.036].forEach((ex) => {
+        const eye = new THREE.Mesh(new THREE.SphereGeometry(0.014, 6, 6), eyeMat);
+        eye.position.set(ex, 0.028, 0.098);
+        headPivot.add(eye);
+      });
+      headPivot.add(cranium, hairCap);
+    }
+    low.add(headPivot);
+  };
 
   if (isSeated) {
-    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.14, 0.34, 8), suitMat);
-    torso.position.set(0, 0.24, -0.02);
-    torso.rotation.x = poseMode === 'kart_seated' ? -0.06 : -0.44;
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), headMat);
-    head.position.set(0, 0.56, 0.02);
-    const armGeo = new THREE.CylinderGeometry(0.044, 0.038, 0.36, 6);
-    armGeo.rotateX(Math.PI / 2);
-    const armL = new THREE.Mesh(armGeo, suitMat);
-    armL.position.set(-0.18, 0.34, 0.18);
-    const armR = new THREE.Mesh(armGeo, suitMat);
-    armR.position.set(0.18, 0.34, 0.18);
-    low.add(torso, head, armL, armR);
+    const chest = new THREE.Mesh(new THREE.CapsuleGeometry(0.145, 0.28, 6, 10), suitMat);
+    chest.scale.set(1.16, 1.0, 0.72);
+    chest.position.set(0, 0.26, -0.02);
+    chest.rotation.x = poseMode === 'kart_seated' ? -0.06 : -0.44;
+    const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.155, 0.155, 0.07, 10), accentMat);
+    belt.scale.set(1.06, 1, 0.74);
+    belt.position.set(0, 0.09, 0.02);
+    low.add(chest, belt);
+    [-1, 1].forEach((s) => {
+      const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.066, 8, 8), suitMat);
+      shoulder.position.set(s * 0.18, 0.38, -0.02);
+      const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.044, 0.28, 4, 8), suitMat);
+      arm.rotation.x = Math.PI * 0.44;
+      arm.position.set(s * 0.19, 0.33, 0.16);
+      const glove = new THREE.Mesh(new THREE.SphereGeometry(0.048, 8, 6), gloveMat);
+      glove.position.set(s * 0.17, 0.31, 0.32);
+      low.add(shoulder, arm, glove);
+    });
+    buildHeadAssembly(0.55, 0.03);
   } else {
-    const pelvis = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.15, 0.18, 8), suitMat);
-    pelvis.position.set(0, 0.84, 0);
-    const legGeo = new THREE.CylinderGeometry(0.072, 0.056, 0.78, 6);
-    const legL = new THREE.Mesh(legGeo, suitMat);
-    legL.position.set(-0.11, 0.41, 0);
-    const legR = new THREE.Mesh(legGeo, suitMat);
-    legR.position.set(0.11, 0.41, 0);
-    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.15, 0.54, 8), suitMat);
-    torso.position.set(0, 1.12, 0);
-    const armGeo = new THREE.CylinderGeometry(0.05, 0.042, 0.48, 6);
-    const armL = new THREE.Mesh(armGeo, suitMat);
-    armL.position.set(-0.24, 1.10, 0);
-    const armR = new THREE.Mesh(armGeo, suitMat);
-    armR.position.set(0.24, 1.10, 0);
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.125, 8, 6), headMat);
-    head.position.set(0, 1.56, 0);
-    low.add(pelvis, legL, legR, torso, armL, armR, head);
+    const pelvis = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.155, 0.22, 10), suitMat);
+    pelvis.scale.set(1.04, 1, 0.74);
+    pelvis.position.set(0, 0.85, 0);
+    const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.168, 0.168, 0.065, 10), accentMat);
+    belt.scale.set(1.04, 1, 0.75);
+    belt.position.set(0, 0.94, 0);
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.155, 0.50, 12), suitMat);
+    torso.scale.set(1.06, 1, 0.68);
+    torso.position.set(0, 1.18, 0);
+    const chestStripe = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.06, 0.24), accentMat);
+    chestStripe.position.set(0, 1.24, 0.02);
+    low.add(pelvis, belt, torso, chestStripe);
+
+    [-1, 1].forEach((s) => {
+      const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.64, 6, 10), suitMat);
+      leg.position.set(s * 0.102, 0.48, 0);
+      const boot = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.10, 0.21), bootMat);
+      boot.position.set(s * 0.102, 0.05, 0.036);
+      const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.068, 8, 8), suitMat);
+      shoulder.position.set(s * 0.225, 1.38, 0);
+      const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.44, 4, 8), suitMat);
+      arm.position.set(s * 0.235, 1.13, 0.01);
+      arm.rotation.z = s * -0.06;
+      const glove = new THREE.Mesh(new THREE.SphereGeometry(0.048, 8, 6), gloveMat);
+      glove.position.set(s * 0.245, 0.86, 0.02);
+      low.add(leg, boot, shoulder, arm, glove);
+    });
+    buildHeadAssembly(1.56, 0);
   }
   low.visible = false;
   return low;

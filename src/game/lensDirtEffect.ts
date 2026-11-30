@@ -164,26 +164,26 @@ function createProceduralLensDirtTexture(): THREE.CanvasTexture {
     gCtx.fill();
   }
 
-  // 3. B Channel: Rain droplets & water beads
-  for (let i = 0; i < 150; i++) {
+  // 3. B Channel: Subtle fine rain mist & micro-beads (avoid large harsh circular rings)
+  for (let i = 0; i < 220; i++) {
     const cx = seededNoise(i * 6.3 + 14.1) * size;
     const cy = seededNoise(i * 9.7 + 22.7) * size;
-    const rad = 3.2 + Math.pow(seededNoise(i * 11.9 + 5.1), 1.6) * 18;
+    const rad = 1.4 + Math.pow(seededNoise(i * 11.9 + 5.1), 1.9) * 5.8;
     const dx = (cx - size * 0.5) / (size * 0.5);
     const dy = (cy - size * 0.5) / (size * 0.5);
     const radial = Math.min(1, Math.hypot(dx, dy));
-    const strength = 0.28 + 0.55 * radial + seededNoise(i * 15.1) * 0.17;
+    const strength = 0.16 + 0.34 * radial + seededNoise(i * 15.1) * 0.12;
     const grad = bCtx.createRadialGradient(
-      cx - rad * 0.22,
-      cy - rad * 0.22,
-      rad * 0.08,
+      cx - rad * 0.20,
+      cy - rad * 0.20,
+      rad * 0.05,
       cx,
       cy,
       rad
     );
-    grad.addColorStop(0, `rgba(255,255,255,${(strength * 0.35).toFixed(3)})`);
-    grad.addColorStop(0.68, `rgba(255,255,255,${(strength * 0.78).toFixed(3)})`);
-    grad.addColorStop(0.88, `rgba(255,255,255,${Math.min(1, strength).toFixed(3)})`);
+    grad.addColorStop(0, `rgba(255,255,255,${(strength * 0.22).toFixed(3)})`);
+    grad.addColorStop(0.62, `rgba(255,255,255,${(strength * 0.48).toFixed(3)})`);
+    grad.addColorStop(0.86, `rgba(255,255,255,${Math.min(0.65, strength).toFixed(3)})`);
     grad.addColorStop(1, 'rgba(255,255,255,0)');
     bCtx.fillStyle = grad;
     bCtx.beginPath();
@@ -303,12 +303,12 @@ const LENS_DIRT_COMPOSER_FRAGMENT_SHADER = /* glsl */ `
     vec3 glareColor = mix(blurTap, vec3(1.0, 0.96, 0.88), uSunGlare * 0.45);
     vec3 col = sceneCol.rgb + glareColor * smudgeScatter * 0.62;
 
-    // 2. Rain droplet specular rim & misty edge film
-    float dropletRim = smoothstep(0.28, 0.85, droplets) * uRainAmount;
-    float mistFilm = uRainAmount * (0.04 + 0.11 * edgeMask) * (0.35 + smudge * 0.65);
-    vec3 rainTint = mix(vec3(0.76, 0.85, 0.94), glareColor, 0.45);
-    col = mix(col, rainTint, clamp(mistFilm, 0.0, 0.22));
-    col += rainTint * dropletRim * (0.16 + 0.28 * localLuma + 0.22 * uSunGlare);
+    // 2. Subtle wet lens mist & soft refractive sheen
+    float dropletRim = smoothstep(0.32, 0.88, droplets) * uRainAmount;
+    float mistFilm = uRainAmount * (0.025 + 0.08 * edgeMask) * (0.35 + smudge * 0.65);
+    vec3 rainTint = mix(vec3(0.78, 0.86, 0.94), glareColor, 0.45);
+    col = mix(col, rainTint, clamp(mistFilm, 0.0, 0.16));
+    col += rainTint * dropletRim * (0.07 + 0.14 * localLuma + 0.12 * uSunGlare);
 
     // 3. Off-road mud / sand / grass grime splatters
     float offRoadMask = smoothstep(0.16, 0.78, grit + smudge * 0.28) * uOffRoadDirt;
@@ -366,9 +366,9 @@ const LENS_DIRT_OVERLAY_FRAGMENT_SHADER = /* glsl */ `
       (0.35 + 0.65 * edgeMask);
     vec3 smudgeCol = mix(vec3(0.75, 0.80, 0.88), vec3(1.0, 0.95, 0.82), uSunGlare);
 
-    // Rain droplet ring highlights & wet mist
-    float dropAlpha = smoothstep(0.28, 0.85, droplets) * uRainAmount * (0.18 + 0.18 * edgeMask);
-    vec3 dropCol = mix(vec3(0.78, 0.88, 0.97), vec3(0.96, 0.98, 1.0), 0.45 + 0.35 * uSunGlare);
+    // Subtle wet lens mist highlights
+    float dropAlpha = smoothstep(0.32, 0.88, droplets) * uRainAmount * (0.08 + 0.10 * edgeMask);
+    vec3 dropCol = mix(vec3(0.80, 0.88, 0.96), vec3(0.96, 0.98, 1.0), 0.45 + 0.30 * uSunGlare);
 
     // Off-road mud / sand / gravel splatter
     float dirtAlpha =

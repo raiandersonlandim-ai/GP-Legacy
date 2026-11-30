@@ -12758,42 +12758,77 @@ export function buildWalkingCharacter3D(options: {
     });
     return { root, legL, legR, armL, armR, headGroup };
   } catch {
-    // Fallback to simple procedural character if sculpted assembly fails
+    // Connected anatomical fallback if sculpted assembly fails (never bare stick primitives)
     root.clear();
+    const beltMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.17 * bodyScaleX, 0.165 * bodyScaleX, 0.14, 10),
+      pantsMat
+    );
+    beltMesh.scale.z = 0.72 * bodyScaleZ;
+    beltMesh.position.set(0, 0.87, 0);
     const legL = new THREE.Group();
     legL.name = 'legL';
-    legL.position.set(-0.11, 0.85, 0);
+    legL.position.set(-0.105, 0.85, 0);
     const legR = new THREE.Group();
     legR.name = 'legR';
-    legR.position.set(0.11, 0.85, 0);
+    legR.position.set(0.105, 0.85, 0);
     [legL, legR].forEach((lp) => {
-      const lm = new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.62, 4, 8), pantsMat);
-      lm.position.y = -0.4;
-      lp.add(lm);
+      const lm = new THREE.Mesh(new THREE.CapsuleGeometry(0.074, 0.64, 6, 10), pantsMat);
+      lm.position.y = -0.39;
+      const boot = new THREE.Mesh(new THREE.BoxGeometry(0.108, 0.095, 0.21), bootMat);
+      boot.position.set(0, -0.79, 0.04);
+      lp.add(lm, boot);
     });
-    const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.2, 0.32, 4, 8), suitMat);
+    const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.195, 0.36, 6, 10), suitMat);
     torso.name = 'torso';
-    torso.scale.set(bodyScaleX, 1, 0.66 * bodyScaleZ);
-    torso.position.set(0, 1.14, 0);
+    torso.scale.set(bodyScaleX, 1, 0.68 * bodyScaleZ);
+    torso.position.set(0, 1.15, 0);
     torso.userData.basePosY = torso.position.y;
+    const neckMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.056, 0.068, 0.14, 10),
+      options.helmetOff ? skinForearmMat : suitMat
+    );
+    neckMesh.position.set(0, 1.46, 0);
     const armL = new THREE.Group();
     armL.name = 'armL';
-    armL.position.set(-0.26 * bodyScaleX, 1.34, 0);
+    armL.position.set(-0.24 * bodyScaleX, 1.36, 0);
     const armR = new THREE.Group();
     armR.name = 'armR';
-    armR.position.set(0.26 * bodyScaleX, 1.34, 0);
+    armR.position.set(0.24 * bodyScaleX, 1.36, 0);
     [armL, armR].forEach((ap) => {
-      const am = new THREE.Mesh(new THREE.CapsuleGeometry(0.05, 0.42, 4, 8), suitMat);
-      am.position.y = -0.25;
-      ap.add(am);
+      const sh = new THREE.Mesh(new THREE.SphereGeometry(0.064, 8, 8), suitMat);
+      const am = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.42, 6, 8), suitMat);
+      am.position.y = -0.24;
+      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.046, 8, 6), options.helmetOff ? skinForearmMat : suitMat);
+      hand.position.y = -0.49;
+      ap.add(sh, am, hand);
     });
     const headGroup = new THREE.Group();
     headGroup.name = 'headGroup';
-    headGroup.position.set(0, 1.57, 0);
-    const hm = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6), skinForearmMat);
-    hm.position.y = 0.04;
+    headGroup.position.set(0, 1.56, 0);
+    const hm = new THREE.Mesh(
+      new THREE.SphereGeometry(0.116, 12, 10),
+      options.helmetOff ? skinForearmMat : suitMat
+    );
+    hm.scale.set(0.94, 1.06, 1.0);
+    hm.position.y = 0.03;
     headGroup.add(hm);
-    root.add(legL, legR, torso, armL, armR, headGroup);
+    if (options.helmetOff) {
+      const hair = new THREE.Mesh(
+        new THREE.SphereGeometry(0.12, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.56),
+        new THREE.MeshStandardMaterial({ color: options.hairColor || '#292524', roughness: 0.78 })
+      );
+      hair.position.set(0, 0.044, -0.01);
+      headGroup.add(hair);
+    } else {
+      const visor = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.12, 0.118, 0.062, 10, 1, false, -1.0, 2.0),
+        new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.14, metalness: 0.7 })
+      );
+      visor.position.set(0, 0.03, 0.016);
+      headGroup.add(visor);
+    }
+    root.add(beltMesh, legL, legR, torso, neckMesh, armL, armR, headGroup);
     root.scale.setScalar(heightScale);
     root.userData = {
       ...root.userData,
@@ -13238,30 +13273,65 @@ export function buildDriverShowcase3D(
     });
     return root;
   } catch {
-    // Fallback simple showcase rig if sculpted build fails
+    // Connected anatomical showcase fallback if sculpted build fails
     root.clear();
-    const legL = new THREE.Mesh(new THREE.CapsuleGeometry(0.08, 0.62, 4, 8), suitMat);
+    const beltMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.175, 0.165, 0.15, 10), suitMat);
+    beltMesh.scale.z = 0.72;
+    beltMesh.position.set(0, 0.86, 0);
+    const legL = new THREE.Mesh(new THREE.CapsuleGeometry(0.078, 0.64, 6, 10), suitMat);
     legL.name = 'legL';
-    legL.position.set(-0.11, 0.42, 0);
-    const legR = new THREE.Mesh(new THREE.CapsuleGeometry(0.08, 0.62, 4, 8), suitMat);
+    legL.position.set(-0.105, 0.45, 0);
+    const legR = new THREE.Mesh(new THREE.CapsuleGeometry(0.078, 0.64, 6, 10), suitMat);
     legR.name = 'legR';
-    legR.position.set(0.11, 0.42, 0);
-    const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.20, 0.36, 4, 8), suitMat);
+    legR.position.set(0.105, 0.45, 0);
+    const bootMatFallback = new THREE.MeshStandardMaterial({ color: driver.suit.bootColor || '#0f172a', roughness: 0.72 });
+    const bootL = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.095, 0.21), bootMatFallback);
+    bootL.position.set(-0.105, 0.05, 0.04);
+    const bootR = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.095, 0.21), bootMatFallback);
+    bootR.position.set(0.105, 0.05, 0.04);
+    const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.20, 0.38, 6, 10), suitMat);
     torso.name = 'torso';
-    torso.position.set(0, 1.12, 0);
-    const armL = new THREE.Mesh(new THREE.CapsuleGeometry(0.052, 0.42, 4, 8), suitMat);
-    armL.name = 'armL';
-    armL.position.set(-0.26, 1.12, 0);
-    const armR = new THREE.Mesh(new THREE.CapsuleGeometry(0.052, 0.42, 4, 8), suitMat);
-    armR.name = 'armR';
-    armR.position.set(0.26, 1.12, 0);
-    const headGroup = new THREE.Mesh(
-      new THREE.SphereGeometry(0.12, 8, 6),
-      new THREE.MeshStandardMaterial({ color: driver.skinTone, roughness: 0.6 })
+    torso.scale.set(1.06, 1, 0.68);
+    torso.position.set(0, 1.15, 0);
+    const skinMatFallback = new THREE.MeshStandardMaterial({ color: driver.skinTone || '#dfa378', roughness: 0.6 });
+    const neckMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.056, 0.068, 0.14, 10),
+      helmetOn ? suitMat : skinMatFallback
     );
+    neckMesh.position.set(0, 1.46, 0);
+    const armL = new THREE.Mesh(new THREE.CapsuleGeometry(0.052, 0.44, 6, 8), suitMat);
+    armL.name = 'armL';
+    armL.position.set(-0.245, 1.14, 0);
+    const armR = new THREE.Mesh(new THREE.CapsuleGeometry(0.052, 0.44, 6, 8), suitMat);
+    armR.name = 'armR';
+    armR.position.set(0.245, 1.14, 0);
+    const headGroup = new THREE.Group();
     headGroup.name = 'headGroup';
     headGroup.position.set(0, 1.56, 0);
-    root.add(legL, legR, torso, armL, armR, headGroup);
+    const headSphere = new THREE.Mesh(
+      new THREE.SphereGeometry(0.125, 12, 10),
+      helmetOn
+        ? new THREE.MeshStandardMaterial({ color: driver.helmet.baseColor || '#facc15', roughness: 0.28 })
+        : skinMatFallback
+    );
+    headSphere.position.y = 0.03;
+    headGroup.add(headSphere);
+    if (helmetOn) {
+      const visor = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.128, 0.126, 0.066, 12, 1, false, -1.05, 2.1),
+        new THREE.MeshStandardMaterial({ color: '#0b1220', roughness: 0.14, metalness: 0.68 })
+      );
+      visor.position.set(0, 0.03, 0.018);
+      headGroup.add(visor);
+    } else {
+      const hair = new THREE.Mesh(
+        new THREE.SphereGeometry(0.13, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.56),
+        new THREE.MeshStandardMaterial({ color: driver.hairColor || '#292524', roughness: 0.78 })
+      );
+      hair.position.set(0, 0.045, -0.01);
+      headGroup.add(hair);
+    }
+    root.add(beltMesh, legL, legR, bootL, bootR, torso, neckMesh, armL, armR, headGroup);
     root.userData = { ...root.userData, headGroup, armL, armR, legL, legR, torso, poseMode };
     root.scale.setScalar(heightScale);
     return root;
@@ -14384,22 +14454,23 @@ export function buildPitCrewRig(
           medium: countObjectsTriangles(medObjs),
           low: countObjectsTriangles(lowObjs),
         },
+        minTier: !isStaticBg ? 'medium' : undefined,
       });
       group.add(m);
       mechanics.push(m);
     } catch {
-      // Fallback simple mechanic preserving pitArticulated & headGroup/armL/armR hierarchy
+      // Fallback mechanic preserving pitArticulated & headGroup/armL/armR hierarchy with connected neck & cap
       m.clear();
       const buildFallbackLeg = (sideSign: -1 | 1) => {
         const hipPivot = new THREE.Group();
         hipPivot.name = sideSign < 0 ? 'legL' : 'legR';
         hipPivot.position.set(sideSign * hipX, 0.78, 0);
-        const th = new THREE.Mesh(new THREE.CapsuleGeometry(0.07, 0.22, 4, 8), pantsMat);
+        const th = new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.24, 6, 8), pantsMat);
         th.position.y = -0.18;
         const kneePivot = new THREE.Group();
         kneePivot.name = sideSign < 0 ? 'kneeL' : 'kneeR';
         kneePivot.position.y = -0.36;
-        const sh = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.22, 4, 8), pantsMat);
+        const sh = new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.24, 6, 8), pantsMat);
         sh.position.y = -0.18;
         const anklePivot = new THREE.Group();
         anklePivot.name = sideSign < 0 ? 'ankleL' : 'ankleR';
@@ -14417,18 +14488,29 @@ export function buildPitCrewRig(
       const pelvis = new THREE.Group();
       pelvis.name = 'pelvis';
       pelvis.position.set(0, 0.78, 0);
+      const pelvisMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.155, 0.145, 0.14, 10), pantsMat);
+      pelvisMesh.scale.set(1.06, 1, 0.72);
+      pelvis.add(pelvisMesh);
       const torso = new THREE.Group();
       torso.name = 'torso';
       torso.position.set(0, 0.06, 0);
-      const tm = new THREE.Mesh(new THREE.CapsuleGeometry(0.175, 0.28, 4, 8), vestMat);
+      const tm = new THREE.Mesh(new THREE.CapsuleGeometry(0.18, 0.30, 6, 10), vestMat);
+      tm.scale.set(v.bodyScaleX, 1, 0.72);
       tm.position.y = 0.22;
-      torso.add(tm);
+      const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.14, 10), skinMat);
+      neck.position.y = 0.47;
+      torso.add(tm, neck);
       const headGroup = new THREE.Group();
       headGroup.name = 'headGroup';
       headGroup.position.set(0, 0.52, 0);
-      const hm = new THREE.Mesh(new THREE.SphereGeometry(0.1, 8, 6), skinMat);
+      const hm = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), skinMat);
       hm.position.y = 0.2;
-      headGroup.add(hm);
+      const capDome = new THREE.Mesh(
+        new THREE.SphereGeometry(0.116, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.52),
+        vestMat
+      );
+      capDome.position.set(0, 0.22, -0.005);
+      headGroup.add(hm, capDome);
       const buildFallbackArm = (sideSign: -1 | 1) => {
         const shoulder = new THREE.Group();
         shoulder.name = sideSign < 0 ? 'armL' : 'armR';
@@ -16173,39 +16255,50 @@ export function buildStartMarshal3D(): StartMarshalRig {
         medium: countObjectsTriangles(medObjs),
         low: countObjectsTriangles(lowObjs),
       },
+      minTier: 'medium',
     });
   } catch {
-    // Fallback simple marshal
+    // Connected anatomical marshal fallback
     person.clear();
-    [-0.12, 0.12].forEach((lx) => {
-      const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.08, 0.62, 4, 8), pantsMat);
-      leg.position.set(lx, 0.44, 0);
-      person.add(leg);
+    const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.16, 0.15, 10), pantsMat);
+    belt.scale.z = 0.72;
+    belt.position.set(0, 0.85, 0);
+    person.add(belt);
+    [-0.11, 0.11].forEach((lx) => {
+      const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.078, 0.64, 6, 8), pantsMat);
+      leg.position.set(lx, 0.45, 0);
+      const boot = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.095, 0.21), new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.75 }));
+      boot.position.set(lx, 0.05, 0.04);
+      person.add(leg, boot);
     });
-    const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.2, 0.44, 4, 8), vestMat);
+    const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.2, 0.42, 6, 10), vestMat);
     torso.scale.set(1.04, 1, 0.7);
-    torso.position.set(0, 1.09, 0);
+    torso.position.set(0, 1.12, 0);
+    const marshalSkin = new THREE.MeshStandardMaterial({ color: '#d99b72', roughness: 0.6 });
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.066, 0.14, 10), marshalSkin);
+    neck.position.set(0, 1.44, 0);
     headGroup = new THREE.Group();
     headGroup.name = 'headGroup';
     headGroup.position.set(0, 1.56, 0);
-    headGroup.add(
-      new THREE.Mesh(
-        new THREE.SphereGeometry(0.11, 8, 6),
-        new THREE.MeshStandardMaterial({ color: '#d99b72', roughness: 0.6 })
-      )
+    const headMesh = new THREE.Mesh(new THREE.SphereGeometry(0.114, 10, 8), marshalSkin);
+    const capMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.12, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.52),
+      vestMat
     );
+    capMesh.position.y = 0.018;
+    headGroup.add(headMesh, capMesh);
     leftArmPivot.clear();
     rightArmPivot.clear();
-    const la = new THREE.Mesh(new THREE.CapsuleGeometry(0.056, 0.42, 4, 8), vestMat);
+    const la = new THREE.Mesh(new THREE.CapsuleGeometry(0.054, 0.42, 6, 8), vestMat);
     la.position.set(0, -0.23, 0.04);
     leftArmPivot.add(la);
-    const ra = new THREE.Mesh(new THREE.CapsuleGeometry(0.056, 0.42, 4, 8), vestMat);
+    const ra = new THREE.Mesh(new THREE.CapsuleGeometry(0.054, 0.42, 6, 8), vestMat);
     ra.position.set(0.04, -0.2, 0.14);
     ra.rotation.x = -0.7;
     rightArmPivot.add(ra, flagMesh);
     flagMesh.position.set(0.06, 0.6, 0.72);
     flagMesh.rotation.y = Math.PI / 2;
-    person.add(torso, headGroup, leftArmPivot, rightArmPivot);
+    person.add(torso, neck, headGroup, leftArmPivot, rightArmPivot);
   }
 
   return {

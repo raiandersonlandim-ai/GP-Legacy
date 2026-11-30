@@ -176,36 +176,51 @@ function createProceduralSpriteTexture(
     ctx.ellipse(34, 32, 26, 3.4, 0, 0, Math.PI * 2);
     ctx.fill();
   } else if (mode === 'splash') {
-    // Concentric asphalt raindrop splash ring + micro droplets
+    // Delicate irregular asphalt raindrop ripple + faint micro-droplet specks
     ctx.clearRect(0, 0, 64, 64);
-    ctx.strokeStyle = 'rgba(235,248,255,0.82)';
-    ctx.lineWidth = 3.2;
+    const ringGrad = ctx.createRadialGradient(32, 32, 10, 32, 32, 26);
+    ringGrad.addColorStop(0.0, 'rgba(220,238,255,0.0)');
+    ringGrad.addColorStop(0.55, 'rgba(225,242,255,0.16)');
+    ringGrad.addColorStop(0.76, 'rgba(235,246,255,0.52)');
+    ringGrad.addColorStop(0.90, 'rgba(225,242,255,0.14)');
+    ringGrad.addColorStop(1.0, 'rgba(225,242,255,0.0)');
+    ctx.fillStyle = ringGrad;
     ctx.beginPath();
-    ctx.arc(32, 32, 22, 0, Math.PI * 2);
-    ctx.stroke();
+    ctx.arc(32, 32, 26, 0, Math.PI * 2);
+    ctx.fill();
 
-    ctx.strokeStyle = 'rgba(255,255,255,0.45)';
-    ctx.lineWidth = 1.8;
-    ctx.beginPath();
-    ctx.arc(32, 32, 12, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.fillStyle = 'rgba(255,255,255,0.85)';
-    for (let i = 0; i < 8; i++) {
-      const a = (i / 8) * Math.PI * 2 + 0.25;
-      const r = 26 + (i % 2) * 2.5;
+    ctx.fillStyle = 'rgba(240,248,255,0.52)';
+    const speckAngles = [0.4, 1.45, 2.7, 4.1, 5.3];
+    for (let i = 0; i < speckAngles.length; i++) {
+      const a = speckAngles[i];
+      const r = 21 + (i % 3) * 3;
       ctx.beginPath();
-      ctx.arc(32 + Math.cos(a) * r, 32 + Math.sin(a) * r, 1.9, 0, Math.PI * 2);
+      ctx.arc(32 + Math.cos(a) * r, 32 + Math.sin(a) * r, 1.15, 0, Math.PI * 2);
       ctx.fill();
     }
   } else {
-    // Vertical slanted raindrop streak
-    const grad = ctx.createLinearGradient(32, 4, 32, 60);
-    grad.addColorStop(0.0, 'rgba(255,255,255,0.0)');
-    grad.addColorStop(0.45, 'rgba(255,255,255,0.85)');
-    grad.addColorStop(1.0, 'rgba(255,255,255,0.0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(28, 4, 8, 56);
+    // Fine naturally slanted tapered rain streaks (no thick vertical rectangles)
+    ctx.clearRect(0, 0, 64, 64);
+    ctx.lineCap = 'round';
+    const streaks = [
+      { x0: 36, y0: 4, x1: 27, y1: 60, w: 1.55, a: 0.78 },
+      { x0: 21, y0: 12, x1: 14, y1: 54, w: 1.1, a: 0.42 },
+      { x0: 50, y0: 9, x1: 43, y1: 50, w: 1.0, a: 0.36 },
+    ];
+    for (let i = 0; i < streaks.length; i++) {
+      const s = streaks[i];
+      const grad = ctx.createLinearGradient(s.x0, s.y0, s.x1, s.y1);
+      grad.addColorStop(0.0, 'rgba(240,248,255,0.0)');
+      grad.addColorStop(0.28, `rgba(232,244,255,${(s.a * 0.65).toFixed(3)})`);
+      grad.addColorStop(0.72, `rgba(245,251,255,${s.a.toFixed(3)})`);
+      grad.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = s.w;
+      ctx.beginPath();
+      ctx.moveTo(s.x0, s.y0);
+      ctx.lineTo(s.x1, s.y1);
+      ctx.stroke();
+    }
   }
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -585,7 +600,7 @@ export class ParticleSystem {
       map: this.splashSpriteTex,
       color: 0xffffff,
       transparent: true,
-      opacity: 0.56,
+      opacity: 0.32,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -2,
@@ -837,9 +852,9 @@ export class ParticleSystem {
 
     if (type === 'rain') {
       this.weatherMat.map = this.rainSpriteTex;
-      this.weatherMat.color.setHex(0xbae6fd);
-      this.weatherMat.size = this.rainIntensity > 1.2 ? 1.25 : 1.05;
-      this.weatherMat.opacity = this.rainIntensity > 1.2 ? 0.76 : 0.62;
+      this.weatherMat.color.setHex(0xdbeafe);
+      this.weatherMat.size = this.rainIntensity > 1.2 ? 1.05 : 0.90;
+      this.weatherMat.opacity = this.rainIntensity > 1.2 ? 0.44 : 0.36;
     } else if (type === 'fog') {
       this.weatherMat.map = this.smokeSpriteTex;
       this.weatherMat.color.setHex(0xe2e8f0);
@@ -1581,9 +1596,9 @@ export class ParticleSystem {
         sp.z = sz;
         sp.rotZ = Math.random() * Math.PI * 2;
         sp.life = 0;
-        sp.maxLife = 0.18 + Math.random() * 0.1;
-        sp.startScale = 0.16;
-        sp.endScale = (0.48 + Math.random() * 0.24) * (this.rainIntensity > 1.2 ? 1.25 : 1.0);
+        sp.maxLife = 0.16 + Math.random() * 0.08;
+        sp.startScale = 0.07;
+        sp.endScale = (0.19 + Math.random() * 0.11) * (this.rainIntensity > 1.2 ? 1.18 : 1.0);
         sp.r = ParticleSystem.COL_SPLASH.r;
         sp.g = ParticleSystem.COL_SPLASH.g;
         sp.b = ParticleSystem.COL_SPLASH.b;
@@ -1711,7 +1726,8 @@ export class ParticleSystem {
 
         if (isRain) {
           y -= dt * rainSpeed;
-          x -= dt * 4.5 * this.rainIntensity;
+          x -= dt * 6.5 * this.rainIntensity;
+          z -= dt * 2.2 * this.rainIntensity;
           if (y < centerPos.y - 2) {
             y = centerPos.y + 38 + Math.random() * 6;
             x = anchorX + (Math.random() - 0.5) * 120;

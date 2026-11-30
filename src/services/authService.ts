@@ -413,6 +413,9 @@ function mapFirebaseUser(fbUser: User, fallbackUsername?: string): UserAccount {
   };
 }
 
+export const FIREBASE_PROJECT_ID = firebaseProjectId;
+export const FIREBASE_AUTH_PROVIDERS_URL = `https://console.firebase.google.com/project/${firebaseProjectId}/authentication/providers`;
+
 function translateFirebaseAuthError(err: unknown): Error {
   const code =
     typeof err === 'object' && err !== null && 'code' in err
@@ -434,8 +437,17 @@ function translateFirebaseAuthError(err: unknown): Error {
       return new Error('Muitas tentativas seguidas. Aguarde alguns instantes e tente novamente.');
     case 'auth/operation-not-allowed':
       return new Error(
-        `O provedor E-mail/senha ainda precisa ser ativado no Firebase Console (Authentication → Sign-in method do projeto ${firebaseProjectId}). Enquanto isso, você pode usar "Entrar com Google" ou "Jogar como convidado".`
+        `O Firebase retornou "PASSWORD_LOGIN_DISABLED" para o projeto "${firebaseProjectId}". Se você já ativou o E-mail/senha antes, confira se ativou neste projeto exato (${firebaseProjectId}), na opção "E-mail/senha" (e clicou em Salvar). Enquanto isso, "Entrar com Google" ou "Jogar como convidado" funcionam normalmente.`
       );
+    case 'auth/unauthorized-domain':
+      return new Error(
+        `Este domínio ainda não está autorizado no Firebase Authentication do projeto "${firebaseProjectId}". Use "Jogar como convidado" ou adicione este domínio em Authentication → Settings → Authorized domains.`
+      );
+    case 'auth/user-disabled':
+      return new Error('Esta conta foi desativada no Firebase Authentication.');
+    case 'auth/account-exists-with-different-credential':
+      return new Error('Este e-mail já está vinculado a outro método de login (como Google). Tente entrar com Google.');
+    case 'auth/cancelled-popup-request':
     case 'auth/popup-closed-by-user':
       return new Error('A janela de login do Google foi fechada antes de concluir.');
     case 'auth/popup-blocked':
