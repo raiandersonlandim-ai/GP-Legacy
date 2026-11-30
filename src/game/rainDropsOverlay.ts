@@ -159,98 +159,103 @@ function buildRoundBeadSprite(): HTMLCanvasElement | null {
   const cy = size * 0.5;
   const r = size * 0.35;
 
-  // 1. Whisper-soft contact shadow just beneath the bead
+  // 1. Subtle soft contact shadow on the lower meniscus side
   const shadowGrad = ctx.createRadialGradient(
-    cx + r * 0.06,
-    cy + r * 0.14,
-    r * 0.62,
-    cx + r * 0.06,
-    cy + r * 0.14,
-    r * 1.16
+    cx + r * 0.05,
+    cy + r * 0.16,
+    r * 0.58,
+    cx + r * 0.05,
+    cy + r * 0.16,
+    r * 1.18
   );
-  shadowGrad.addColorStop(0, 'rgba(6, 12, 22, 0.16)');
-  shadowGrad.addColorStop(0.65, 'rgba(6, 12, 22, 0.06)');
-  shadowGrad.addColorStop(1, 'rgba(6, 12, 22, 0)');
+  shadowGrad.addColorStop(0, 'rgba(4, 10, 18, 0.22)');
+  shadowGrad.addColorStop(0.62, 'rgba(4, 10, 18, 0.08)');
+  shadowGrad.addColorStop(1, 'rgba(4, 10, 18, 0)');
   ctx.fillStyle = shadowGrad;
   ctx.beginPath();
-  ctx.arc(cx + r * 0.06, cy + r * 0.14, r * 1.16, 0, Math.PI * 2);
+  ctx.arc(cx + r * 0.05, cy + r * 0.16, r * 1.18, 0, Math.PI * 2);
   ctx.fill();
 
-  // 2. Slightly organic asymmetrical water contour
+  // 2. Organic asymmetric droplet silhouette (natural surface tension)
   ctx.save();
   ctx.beginPath();
-  ctx.moveTo(cx - r * 0.04, cy - r * 0.94);
-  ctx.bezierCurveTo(cx + r * 0.58, cy - r * 0.96, cx + r * 1.02, cy - r * 0.44, cx + r * 0.98, cy + r * 0.12);
-  ctx.bezierCurveTo(cx + r * 0.95, cy + r * 0.72, cx + r * 0.54, cy + r * 1.0, cx, cy + r * 1.0);
-  ctx.bezierCurveTo(cx - r * 0.56, cy + r * 1.0, cx - r * 0.99, cy + r * 0.68, cx - r * 0.97, cy + r * 0.10);
-  ctx.bezierCurveTo(cx - r * 0.95, cy - r * 0.42, cx - r * 0.58, cy - r * 0.92, cx - r * 0.04, cy - r * 0.94);
+  ctx.moveTo(cx - r * 0.03, cy - r * 0.93);
+  ctx.bezierCurveTo(cx + r * 0.56, cy - r * 0.95, cx + r * 1.02, cy - r * 0.42, cx + r * 0.99, cy + r * 0.13);
+  ctx.bezierCurveTo(cx + r * 0.96, cy + r * 0.74, cx + r * 0.55, cy + r * 1.0, cx, cy + r * 1.01);
+  ctx.bezierCurveTo(cx - r * 0.57, cy + r * 1.0, cx - r * 0.99, cy + r * 0.69, cx - r * 0.97, cy + r * 0.10);
+  ctx.bezierCurveTo(cx - r * 0.95, cy - r * 0.41, cx - r * 0.57, cy - r * 0.91, cx - r * 0.03, cy - r * 0.93);
   ctx.closePath();
   ctx.clip();
 
-  // 3. Crystal-clear water interior (very low opacity in the middle, soft refraction near edges)
+  // 3. Inverted optical refraction (darker asphalt/horizon near top, bright refracted sky near bottom, crystal clear core)
   const bodyGrad = ctx.createLinearGradient(cx, cy - r, cx, cy + r);
-  bodyGrad.addColorStop(0.0, 'rgba(12, 24, 40, 0.24)');
-  bodyGrad.addColorStop(0.28, 'rgba(30, 56, 82, 0.08)');
-  bodyGrad.addColorStop(0.54, 'rgba(195, 224, 248, 0.02)');
-  bodyGrad.addColorStop(0.82, 'rgba(220, 242, 255, 0.18)');
-  bodyGrad.addColorStop(0.96, 'rgba(244, 251, 255, 0.36)');
-  bodyGrad.addColorStop(1.0, 'rgba(190, 224, 246, 0.12)');
+  bodyGrad.addColorStop(0.0, 'rgba(8, 18, 32, 0.34)');
+  bodyGrad.addColorStop(0.24, 'rgba(20, 42, 66, 0.12)');
+  bodyGrad.addColorStop(0.50, 'rgba(185, 218, 244, 0.015)');
+  bodyGrad.addColorStop(0.79, 'rgba(218, 240, 255, 0.22)');
+  bodyGrad.addColorStop(0.94, 'rgba(246, 252, 255, 0.44)');
+  bodyGrad.addColorStop(1.0, 'rgba(182, 218, 244, 0.14)');
   ctx.fillStyle = bodyGrad;
   ctx.fillRect(0, 0, size, size);
 
-  // 4. Soft lower internal caustic arc
+  // 4. Lower internal caustic arc focused near the bottom rim
   const causticGrad = ctx.createRadialGradient(
-    cx + r * 0.03,
-    cy + r * 0.58,
-    r * 0.04,
-    cx + r * 0.03,
-    cy + r * 0.54,
+    cx + r * 0.02,
+    cy + r * 0.62,
+    r * 0.03,
+    cx + r * 0.02,
+    cy + r * 0.56,
     r * 0.68
   );
-  causticGrad.addColorStop(0, 'rgba(255, 255, 255, 0.36)');
-  causticGrad.addColorStop(0.5, 'rgba(218, 240, 255, 0.16)');
-  causticGrad.addColorStop(1, 'rgba(218, 240, 255, 0)');
+  causticGrad.addColorStop(0, 'rgba(255, 255, 255, 0.48)');
+  causticGrad.addColorStop(0.45, 'rgba(220, 242, 255, 0.20)');
+  causticGrad.addColorStop(1, 'rgba(220, 242, 255, 0)');
   ctx.fillStyle = causticGrad;
   ctx.beginPath();
-  ctx.ellipse(cx + r * 0.03, cy + r * 0.56, r * 0.72, r * 0.36, 0, 0, Math.PI * 2);
+  ctx.ellipse(cx + r * 0.02, cy + r * 0.58, r * 0.72, r * 0.34, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // 5. Hairline Fresnel rim (thin optical boundary, no heavy dark ring)
-  const rimGrad = ctx.createRadialGradient(cx - r * 0.05, cy + r * 0.04, r * 0.78, cx, cy, r * 1.01);
-  rimGrad.addColorStop(0, 'rgba(12, 24, 40, 0)');
-  rimGrad.addColorStop(0.86, 'rgba(14, 28, 46, 0.08)');
-  rimGrad.addColorStop(0.96, 'rgba(10, 22, 36, 0.24)');
-  rimGrad.addColorStop(1, 'rgba(230, 246, 255, 0.20)');
+  // 5. Fine darkened Fresnel contact edge (natural meniscus boundary)
+  const rimGrad = ctx.createRadialGradient(cx - r * 0.04, cy + r * 0.03, r * 0.78, cx, cy, r * 1.02);
+  rimGrad.addColorStop(0, 'rgba(8, 18, 34, 0)');
+  rimGrad.addColorStop(0.84, 'rgba(10, 22, 38, 0.10)');
+  rimGrad.addColorStop(0.95, 'rgba(6, 16, 28, 0.32)');
+  rimGrad.addColorStop(1, 'rgba(228, 244, 255, 0.22)');
   ctx.fillStyle = rimGrad;
   ctx.fillRect(0, 0, size, size);
 
-  // Delicate bright lower edge sheen
-  ctx.strokeStyle = 'rgba(240, 250, 255, 0.34)';
-  ctx.lineWidth = r * 0.055;
+  // Delicate bright lower refraction crescent
+  ctx.strokeStyle = 'rgba(244, 251, 255, 0.42)';
+  ctx.lineWidth = r * 0.05;
   ctx.beginPath();
-  ctx.arc(cx, cy + r * 0.04, r * 0.91, Math.PI * 0.20, Math.PI * 0.80);
+  ctx.arc(cx, cy + r * 0.04, r * 0.90, Math.PI * 0.18, Math.PI * 0.82);
   ctx.stroke();
 
-  // 6. Small crisp pinpoint specular reflection
+  // 6. Dual natural specular highlights (soft sky reflection + crisp pinpoint)
   const specGrad = ctx.createRadialGradient(
-    cx - r * 0.34,
+    cx - r * 0.33,
     cy - r * 0.36,
     0.4,
-    cx - r * 0.34,
+    cx - r * 0.33,
     cy - r * 0.36,
     r * 0.22
   );
-  specGrad.addColorStop(0, 'rgba(255, 255, 255, 0.76)');
-  specGrad.addColorStop(0.42, 'rgba(244, 250, 255, 0.38)');
+  specGrad.addColorStop(0, 'rgba(255, 255, 255, 0.84)');
+  specGrad.addColorStop(0.42, 'rgba(244, 250, 255, 0.42)');
   specGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
   ctx.fillStyle = specGrad;
   ctx.beginPath();
-  ctx.ellipse(cx - r * 0.34, cy - r * 0.36, r * 0.21, r * 0.14, -0.52, 0, Math.PI * 2);
+  ctx.ellipse(cx - r * 0.33, cy - r * 0.36, r * 0.20, r * 0.13, -0.52, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
   ctx.beginPath();
-  ctx.arc(cx - r * 0.36, cy - r * 0.38, r * 0.065, 0, Math.PI * 2);
+  ctx.arc(cx - r * 0.35, cy - r * 0.38, r * 0.06, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = 'rgba(235, 247, 255, 0.42)';
+  ctx.beginPath();
+  ctx.arc(cx + r * 0.24, cy + r * 0.56, r * 0.045, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.restore();
@@ -276,14 +281,14 @@ function buildHeavyBeadSprite(): HTMLCanvasElement | null {
   const sh = ctx.createRadialGradient(
     cx + rx * 0.05,
     cy + ry * 0.18,
-    rx * 0.52,
+    rx * 0.50,
     cx + rx * 0.05,
     cy + ry * 0.18,
     rx * 1.18
   );
-  sh.addColorStop(0, 'rgba(6, 12, 22, 0.18)');
-  sh.addColorStop(0.65, 'rgba(6, 12, 22, 0.06)');
-  sh.addColorStop(1, 'rgba(6, 12, 22, 0)');
+  sh.addColorStop(0, 'rgba(4, 10, 18, 0.22)');
+  sh.addColorStop(0.64, 'rgba(4, 10, 18, 0.08)');
+  sh.addColorStop(1, 'rgba(4, 10, 18, 0)');
   ctx.fillStyle = sh;
   ctx.beginPath();
   ctx.ellipse(cx + rx * 0.05, cy + ry * 0.18, rx * 1.16, ry * 1.0, 0, 0, Math.PI * 2);
@@ -293,54 +298,54 @@ function buildHeavyBeadSprite(): HTMLCanvasElement | null {
   ctx.beginPath();
   ctx.moveTo(cx + rx * 0.03, cy - ry * 0.96);
   ctx.bezierCurveTo(cx + rx * 0.46, cy - ry * 0.86, cx + rx * 0.95, cy - ry * 0.18, cx + rx * 1.02, cy + ry * 0.28);
-  ctx.bezierCurveTo(cx + rx * 1.05, cy + ry * 0.78, cx + rx * 0.60, cy + ry * 1.0, cx, cy + ry * 1.0);
+  ctx.bezierCurveTo(cx + rx * 1.05, cy + ry * 0.78, cx + rx * 0.60, cy + ry * 1.0, cx, cy + ry * 1.01);
   ctx.bezierCurveTo(cx - rx * 0.60, cy + ry * 1.0, cx - rx * 1.05, cy + ry * 0.78, cx - rx * 1.00, cy + ry * 0.26);
   ctx.bezierCurveTo(cx - rx * 0.94, cy - ry * 0.20, cx - rx * 0.44, cy - ry * 0.86, cx + rx * 0.03, cy - ry * 0.96);
   ctx.closePath();
   ctx.clip();
 
   const bodyGrad = ctx.createLinearGradient(cx, cy - ry, cx, cy + ry);
-  bodyGrad.addColorStop(0.0, 'rgba(12, 24, 40, 0.22)');
-  bodyGrad.addColorStop(0.34, 'rgba(30, 56, 82, 0.07)');
-  bodyGrad.addColorStop(0.60, 'rgba(195, 226, 248, 0.03)');
-  bodyGrad.addColorStop(0.84, 'rgba(222, 244, 255, 0.22)');
-  bodyGrad.addColorStop(0.96, 'rgba(246, 252, 255, 0.40)');
-  bodyGrad.addColorStop(1.0, 'rgba(180, 218, 244, 0.14)');
+  bodyGrad.addColorStop(0.0, 'rgba(8, 18, 32, 0.30)');
+  bodyGrad.addColorStop(0.32, 'rgba(22, 44, 68, 0.09)');
+  bodyGrad.addColorStop(0.58, 'rgba(190, 224, 248, 0.02)');
+  bodyGrad.addColorStop(0.82, 'rgba(222, 244, 255, 0.25)');
+  bodyGrad.addColorStop(0.95, 'rgba(246, 252, 255, 0.46)');
+  bodyGrad.addColorStop(1.0, 'rgba(180, 218, 244, 0.15)');
   ctx.fillStyle = bodyGrad;
   ctx.fillRect(0, 0, w, h);
 
   const caustic = ctx.createRadialGradient(
     cx - rx * 0.02,
-    cy + ry * 0.58,
-    rx * 0.05,
+    cy + ry * 0.60,
+    rx * 0.04,
     cx - rx * 0.02,
-    cy + ry * 0.52,
+    cy + ry * 0.54,
     rx * 0.76
   );
-  caustic.addColorStop(0, 'rgba(255, 255, 255, 0.40)');
-  caustic.addColorStop(0.48, 'rgba(220, 242, 255, 0.18)');
+  caustic.addColorStop(0, 'rgba(255, 255, 255, 0.46)');
+  caustic.addColorStop(0.48, 'rgba(220, 242, 255, 0.20)');
   caustic.addColorStop(1, 'rgba(220, 242, 255, 0)');
   ctx.fillStyle = caustic;
   ctx.beginPath();
-  ctx.ellipse(cx - rx * 0.02, cy + ry * 0.54, rx * 0.76, ry * 0.36, 0, 0, Math.PI * 2);
+  ctx.ellipse(cx - rx * 0.02, cy + ry * 0.55, rx * 0.75, ry * 0.35, 0, 0, Math.PI * 2);
   ctx.fill();
 
   const rim = ctx.createRadialGradient(cx, cy + ry * 0.12, rx * 0.78, cx, cy + ry * 0.06, rx * 1.06);
-  rim.addColorStop(0, 'rgba(10, 22, 38, 0)');
-  rim.addColorStop(0.86, 'rgba(14, 28, 48, 0.09)');
-  rim.addColorStop(0.96, 'rgba(10, 22, 38, 0.26)');
-  rim.addColorStop(1, 'rgba(232, 246, 255, 0.20)');
+  rim.addColorStop(0, 'rgba(8, 18, 32, 0)');
+  rim.addColorStop(0.85, 'rgba(10, 22, 40, 0.11)');
+  rim.addColorStop(0.95, 'rgba(6, 16, 30, 0.32)');
+  rim.addColorStop(1, 'rgba(232, 246, 255, 0.22)');
   ctx.fillStyle = rim;
   ctx.fillRect(0, 0, w, h);
 
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.66)';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.74)';
   ctx.beginPath();
-  ctx.ellipse(cx - rx * 0.34, cy - ry * 0.10, rx * 0.09, ry * 0.16, -0.35, 0, Math.PI * 2);
+  ctx.ellipse(cx - rx * 0.34, cy - ry * 0.12, rx * 0.085, ry * 0.15, -0.35, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.48)';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.52)';
   ctx.beginPath();
-  ctx.arc(cx - rx * 0.16, cy + ry * 0.62, rx * 0.055, 0, Math.PI * 2);
+  ctx.arc(cx - rx * 0.16, cy + ry * 0.62, rx * 0.05, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.restore();
@@ -372,8 +377,8 @@ function buildStreakBeadSprite(): HTMLCanvasElement | null {
     cy + ryHead * 0.24,
     rx * 1.18
   );
-  sh.addColorStop(0, 'rgba(6, 12, 22, 0.15)');
-  sh.addColorStop(1, 'rgba(6, 12, 22, 0)');
+  sh.addColorStop(0, 'rgba(4, 10, 18, 0.19)');
+  sh.addColorStop(1, 'rgba(4, 10, 18, 0)');
   ctx.fillStyle = sh;
   ctx.beginPath();
   ctx.ellipse(cx + rx * 0.06, cy + ryHead * 0.24, rx * 1.16, ryHead * 1.08, 0, 0, Math.PI * 2);
@@ -390,38 +395,38 @@ function buildStreakBeadSprite(): HTMLCanvasElement | null {
   ctx.clip();
 
   const bodyGrad = ctx.createLinearGradient(cx, tailTop, cx, cy + ryHead * 1.04);
-  bodyGrad.addColorStop(0.0, 'rgba(200, 228, 250, 0.02)');
-  bodyGrad.addColorStop(0.42, 'rgba(18, 38, 62, 0.16)');
-  bodyGrad.addColorStop(0.68, 'rgba(190, 224, 248, 0.06)');
-  bodyGrad.addColorStop(0.86, 'rgba(225, 245, 255, 0.28)');
-  bodyGrad.addColorStop(0.96, 'rgba(248, 253, 255, 0.46)');
+  bodyGrad.addColorStop(0.0, 'rgba(200, 228, 250, 0.015)');
+  bodyGrad.addColorStop(0.42, 'rgba(14, 30, 50, 0.18)');
+  bodyGrad.addColorStop(0.68, 'rgba(190, 224, 248, 0.04)');
+  bodyGrad.addColorStop(0.86, 'rgba(225, 245, 255, 0.30)');
+  bodyGrad.addColorStop(0.96, 'rgba(248, 253, 255, 0.48)');
   bodyGrad.addColorStop(1.0, 'rgba(180, 220, 246, 0.16)');
   ctx.fillStyle = bodyGrad;
   ctx.fillRect(0, 0, w, h);
 
-  ctx.strokeStyle = 'rgba(12, 26, 44, 0.22)';
-  ctx.lineWidth = rx * 0.09;
+  ctx.strokeStyle = 'rgba(8, 20, 36, 0.26)';
+  ctx.lineWidth = rx * 0.085;
   ctx.stroke();
 
   const caustic = ctx.createRadialGradient(
     cx,
-    cy + ryHead * 0.56,
+    cy + ryHead * 0.58,
     rx * 0.04,
     cx,
-    cy + ryHead * 0.50,
+    cy + ryHead * 0.52,
     rx * 0.72
   );
-  caustic.addColorStop(0, 'rgba(255, 255, 255, 0.46)');
-  caustic.addColorStop(0.5, 'rgba(220, 242, 255, 0.20)');
+  caustic.addColorStop(0, 'rgba(255, 255, 255, 0.50)');
+  caustic.addColorStop(0.5, 'rgba(220, 242, 255, 0.22)');
   caustic.addColorStop(1, 'rgba(220, 242, 255, 0)');
   ctx.fillStyle = caustic;
   ctx.beginPath();
   ctx.ellipse(cx, cy + ryHead * 0.54, rx * 0.70, ryHead * 0.36, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.64)';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.70)';
   ctx.beginPath();
-  ctx.ellipse(cx - rx * 0.32, cy - ryHead * 0.06, rx * 0.08, ryHead * 0.28, -0.22, 0, Math.PI * 2);
+  ctx.ellipse(cx - rx * 0.32, cy - ryHead * 0.06, rx * 0.075, ryHead * 0.26, -0.22, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.restore();
@@ -442,19 +447,19 @@ function buildMicroMistSprite(): HTMLCanvasElement | null {
   const cy = size * 0.5;
   const r = size * 0.34;
 
-  const grad = ctx.createRadialGradient(cx, cy + r * 0.22, r * 0.05, cx, cy, r);
-  grad.addColorStop(0.0, 'rgba(225, 242, 255, 0.34)');
-  grad.addColorStop(0.55, 'rgba(185, 220, 246, 0.10)');
-  grad.addColorStop(0.86, 'rgba(14, 28, 46, 0.22)');
-  grad.addColorStop(1.0, 'rgba(14, 28, 46, 0)');
+  const grad = ctx.createRadialGradient(cx, cy + r * 0.24, r * 0.05, cx, cy, r);
+  grad.addColorStop(0.0, 'rgba(228, 244, 255, 0.36)');
+  grad.addColorStop(0.54, 'rgba(185, 220, 246, 0.08)');
+  grad.addColorStop(0.86, 'rgba(10, 22, 38, 0.28)');
+  grad.addColorStop(1.0, 'rgba(10, 22, 38, 0)');
   ctx.fillStyle = grad;
   ctx.beginPath();
   ctx.arc(cx, cy, r, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.76)';
   ctx.beginPath();
-  ctx.arc(cx - r * 0.30, cy - r * 0.30, r * 0.15, 0, Math.PI * 2);
+  ctx.arc(cx - r * 0.30, cy - r * 0.30, r * 0.14, 0, Math.PI * 2);
   ctx.fill();
 
   return c;
@@ -1012,28 +1017,10 @@ export class RainDropsOverlayController {
     ctx.clearRect(0, 0, targetW, targetH);
     const heightScale = targetH / 360;
 
-    if (input.isMobile) {
-      ctx.fillStyle = '#d8eeff';
-      for (let i = 0; i < maxActive; i++) {
-        const d = this.drops[i];
-        if (!d.active) continue;
-        const evap =
-          d.life > d.maxLife * 0.65
-            ? Math.max(0, 1 - (d.life - d.maxLife * 0.65) / (d.maxLife * 0.35))
-            : 1;
-        const alpha = d.opacity * Math.min(1, d.appear) * evap * 0.38;
-        if (alpha <= 0.02) continue;
+    const atlas = this.ensureAtlas();
 
-        ctx.globalAlpha = alpha;
-        ctx.beginPath();
-        ctx.arc(d.x * targetW, d.y * targetH, Math.max(1.0, d.radius * heightScale), 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.globalAlpha = 1;
-    } else {
-      const atlas = this.ensureAtlas();
-
-      // 1. Subtle shimmering water rivulet trails (no dark stripe behind them)
+    if (!input.isMobile) {
+      // 1. Subtle shimmering water rivulet trails (desktop only; keeps mobile fill-rate lean)
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.strokeStyle = '#e2f2ff';
@@ -1042,96 +1029,97 @@ export class RainDropsOverlayController {
         const tr = this.trails[t];
         if (!tr.active) continue;
         const fade = 1 - tr.life / tr.maxLife;
-        const a = tr.alpha * fade * 0.56;
+        const a = tr.alpha * fade * 0.52;
         if (a <= 0.008) continue;
         const x1 = tr.x1 * targetW;
         const y1 = tr.y1 * targetH;
         const x2 = tr.x2 * targetW;
         const y2 = tr.y2 * targetH;
         ctx.globalAlpha = a;
-        ctx.lineWidth = Math.max(0.45, tr.width * heightScale * 0.55);
+        ctx.lineWidth = Math.max(0.45, tr.width * heightScale * 0.52);
         ctx.beginPath();
         ctx.moveTo(x1, y1);
         ctx.lineTo(x2, y2);
         ctx.stroke();
 
         if (tr.beadRadius > 0) {
-          ctx.globalAlpha = Math.min(0.42, a * 1.45);
+          ctx.globalAlpha = Math.min(0.40, a * 1.45);
           ctx.beginPath();
           ctx.arc(x2, y2, Math.max(0.55, tr.beadRadius * heightScale), 0, Math.PI * 2);
           ctx.fill();
         }
       }
-
-      // 2. Delicate, clear refractive water beads
-      if (atlas) {
-        for (let i = 0; i < maxActive; i++) {
-          const d = this.drops[i];
-          if (!d.active) continue;
-          const evap =
-            d.life > d.maxLife * 0.62
-              ? Math.max(0, 1 - (d.life - d.maxLife * 0.62) / (d.maxLife * 0.38))
-              : 1;
-          const appearOpacity = d.appear > 1 ? 1 : d.appear;
-          const alpha = d.opacity * appearOpacity * evap;
-          if (alpha <= 0.015) continue;
-
-          const px = d.x * targetW;
-          const py = d.y * targetH;
-          const bloomScale = d.appear > 1 ? 1 + (d.appear - 1) * 0.45 : 1;
-          const rx = Math.max(0.95, d.radius * heightScale * bloomScale);
-
-          let sprite: HTMLCanvasElement;
-          let drawW: number;
-          let drawH: number;
-          let anchorY = -0.5;
-
-          if (d.variant === DROP_VARIANT_MICRO) {
-            sprite = atlas.micro;
-            drawW = rx * 2.8 * d.aspectJitter;
-            drawH = rx * 2.8 * (1 + (d.stretch - 1) * 0.4);
-          } else if (d.stretch >= 1.24) {
-            sprite = atlas.streak;
-            drawW = rx * 3.0 * d.aspectJitter;
-            drawH = rx * 3.0 * (1.30 + (d.stretch - 1.24) * 0.90);
-            anchorY = -0.58;
-          } else if (d.variant === DROP_VARIANT_HEAVY) {
-            sprite = atlas.heavy;
-            drawW = rx * 2.8 * d.aspectJitter;
-            drawH = rx * 3.0 * (0.95 + (d.stretch - 1) * 0.65);
-            anchorY = -0.52;
-          } else {
-            sprite = atlas.round;
-            drawW = rx * 2.8 * d.aspectJitter;
-            drawH = rx * 2.8 * (0.95 + (d.stretch - 1) * 0.72);
-          }
-
-          const cos = Math.cos(d.angle);
-          const sin = Math.sin(d.angle);
-          ctx.setTransform(cos, sin, -sin, cos, px, py);
-          ctx.globalAlpha = alpha;
-          ctx.drawImage(sprite, -drawW * 0.5, drawH * anchorY, drawW, drawH);
-        }
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-      } else {
-        ctx.fillStyle = '#d8eeff';
-        for (let i = 0; i < maxActive; i++) {
-          const d = this.drops[i];
-          if (!d.active) continue;
-          const evap =
-            d.life > d.maxLife * 0.62
-              ? Math.max(0, 1 - (d.life - d.maxLife * 0.62) / (d.maxLife * 0.38))
-              : 1;
-          const alpha = d.opacity * Math.min(1, d.appear) * evap * 0.42;
-          if (alpha <= 0.02) continue;
-          ctx.globalAlpha = alpha;
-          ctx.beginPath();
-          ctx.arc(d.x * targetW, d.y * targetH, Math.max(1.0, d.radius * heightScale), 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-      ctx.globalAlpha = 1;
     }
+
+    // 2. Photorealistic, clear refractive water beads (rendered on both desktop and mobile)
+    if (atlas) {
+      const mobileBoost = input.isMobile ? 1.12 : 1.0;
+      for (let i = 0; i < maxActive; i++) {
+        const d = this.drops[i];
+        if (!d.active) continue;
+        const evap =
+          d.life > d.maxLife * 0.62
+            ? Math.max(0, 1 - (d.life - d.maxLife * 0.62) / (d.maxLife * 0.38))
+            : 1;
+        const appearOpacity = d.appear > 1 ? 1 : d.appear;
+        const alpha = Math.min(0.88, d.opacity * appearOpacity * evap * mobileBoost);
+        if (alpha <= 0.015) continue;
+
+        const px = d.x * targetW;
+        const py = d.y * targetH;
+        const bloomScale = d.appear > 1 ? 1 + (d.appear - 1) * 0.45 : 1;
+        const rx = Math.max(0.95, d.radius * heightScale * bloomScale);
+
+        let sprite: HTMLCanvasElement;
+        let drawW: number;
+        let drawH: number;
+        let anchorY = -0.5;
+
+        if (d.variant === DROP_VARIANT_MICRO) {
+          sprite = atlas.micro;
+          drawW = rx * 2.8 * d.aspectJitter;
+          drawH = rx * 2.8 * (1 + (d.stretch - 1) * 0.4);
+        } else if (d.stretch >= 1.24) {
+          sprite = atlas.streak;
+          drawW = rx * 3.0 * d.aspectJitter;
+          drawH = rx * 3.0 * (1.30 + (d.stretch - 1.24) * 0.90);
+          anchorY = -0.58;
+        } else if (d.variant === DROP_VARIANT_HEAVY) {
+          sprite = atlas.heavy;
+          drawW = rx * 2.8 * d.aspectJitter;
+          drawH = rx * 3.0 * (0.95 + (d.stretch - 1) * 0.65);
+          anchorY = -0.52;
+        } else {
+          sprite = atlas.round;
+          drawW = rx * 2.8 * d.aspectJitter;
+          drawH = rx * 2.8 * (0.95 + (d.stretch - 1) * 0.72);
+        }
+
+        const cos = Math.cos(d.angle);
+        const sin = Math.sin(d.angle);
+        ctx.setTransform(cos, sin, -sin, cos, px, py);
+        ctx.globalAlpha = alpha;
+        ctx.drawImage(sprite, -drawW * 0.5, drawH * anchorY, drawW, drawH);
+      }
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+    } else {
+      ctx.fillStyle = '#d8eeff';
+      for (let i = 0; i < maxActive; i++) {
+        const d = this.drops[i];
+        if (!d.active) continue;
+        const evap =
+          d.life > d.maxLife * 0.62
+            ? Math.max(0, 1 - (d.life - d.maxLife * 0.62) / (d.maxLife * 0.38))
+            : 1;
+        const alpha = d.opacity * Math.min(1, d.appear) * evap * 0.42;
+        if (alpha <= 0.02) continue;
+        ctx.globalAlpha = alpha;
+        ctx.beginPath();
+        ctx.arc(d.x * targetW, d.y * targetH, Math.max(1.0, d.radius * heightScale), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.globalAlpha = 1;
 
     this.hasDrawnPixels = true;
   }

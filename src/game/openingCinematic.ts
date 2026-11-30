@@ -1029,8 +1029,13 @@ export function buildOpeningCinematicWorld(
       if (sennaHeadLookBlend > 0.002) {
         entry.mesh.headGroup.rotation.y = THREE.MathUtils.lerp(
           entry.mesh.headGroup.rotation.y,
-          0.62,
+          0.70,
           sennaHeadLookBlend
+        );
+        entry.mesh.headGroup.rotation.x = THREE.MathUtils.lerp(
+          entry.mesh.headGroup.rotation.x,
+          -0.04,
+          sennaHeadLookBlend * 0.7
         );
       }
     }
@@ -1261,16 +1266,17 @@ export function buildOpeningCinematicWorld(
       _mclRight.crossVectors(_mclFwd, _up).normalize();
       mclarenCar.mesh.headGroup.getWorldPosition(_sennaHeadWorld);
 
-      const closeVib = Math.sin(t * 52) * 0.0035;
-      camera.fov = 26.5;
+      const closeVib = Math.sin(t * 52) * 0.003;
+      const microSweep = (t - 18.85) * 0.04;
+      camera.fov = 25.8 + Math.sin((t - 18.85) * 1.4) * 0.5;
       _camTarget
         .copy(_sennaHeadWorld)
-        .addScaledVector(_mclRight, -1.28)
-        .addScaledVector(_mclFwd, 1.08)
-        .addScaledVector(_up, 0.06 + closeVib);
+        .addScaledVector(_mclRight, -1.18)
+        .addScaledVector(_mclFwd, 1.04 - microSweep)
+        .addScaledVector(_up, 0.05 + closeVib);
       _look
         .copy(_sennaHeadWorld)
-        .addScaledVector(_mclFwd, 0.06)
+        .addScaledVector(_mclFwd, 0.05)
         .addScaledVector(_up, 0.02);
 
       camera.position.copy(_camTarget);
@@ -1292,8 +1298,8 @@ export function buildOpeningCinematicWorld(
       const suspHeaveShift = camCar.phys.heaveSpring.pos * 0.78;
       _camTarget
         .copy(camCar.mesh.root.position)
-        .addScaledVector(_fwd, 0.16 - suspPitchShift)
-        .addScaledVector(_up, 0.785 + suspHeaveShift + vibY)
+        .addScaledVector(_fwd, 0.21 - suspPitchShift)
+        .addScaledVector(_up, 0.81 + suspHeaveShift + vibY)
         .addScaledVector(_right, vibX + camCar.phys.rollSpring.pos * 0.55);
 
       // Forward look shows halo, cockpit & steering wheel; smooth sideways look during side-by-side pairing (17.5..21.15s)
@@ -1307,7 +1313,7 @@ export function buildOpeningCinematicWorld(
       _look
         .copy(_camTarget)
         .addScaledVector(_fwd, 20)
-        .addScaledVector(_up, -1.65 + camCar.phys.pitchSpring.pos * 7.5)
+        .addScaledVector(_up, -1.85 + camCar.phys.pitchSpring.pos * 7.5)
         .addScaledVector(_right, camCar.phys.steerAngle * -1.35);
 
       if (lookBlendSide > 0.001) {
@@ -1316,13 +1322,13 @@ export function buildOpeningCinematicWorld(
         const fwdProj = _pos.dot(_fwd);
         const rightProj = _pos.dot(_right);
         const upProj = _pos.dot(_up);
-        const safeFwd = Math.max(fwdProj, Math.abs(rightProj) * 0.36, 0.45);
+        const safeFwd = Math.max(fwdProj, Math.abs(rightProj) * 0.45, 0.65);
         _sennaHeadWorld
           .copy(_camTarget)
           .addScaledVector(_fwd, safeFwd)
           .addScaledVector(_right, rightProj)
           .addScaledVector(_up, upProj);
-        _look.lerp(_sennaHeadWorld, lookBlendSide * 0.92);
+        _look.lerp(_sennaHeadWorld, lookBlendSide * 0.90);
       }
 
       camera.position.copy(_camTarget);

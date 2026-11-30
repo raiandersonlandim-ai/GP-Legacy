@@ -6586,18 +6586,24 @@ export default function App() {
           const lateralRoll =
             THREE.MathUtils.clamp(camLatRollSmoothedRef.current, -0.095, 0.095) + curbTilt;
 
+          const playerHeadGroup = physics.carMeshComponents[0]?.headGroup;
+          if (playerHeadGroup) {
+            playerHeadGroup.visible =
+              settings.cameraMode !== 'cockpit' || playerCar.pitPhase !== 'none';
+          }
+
           if (settings.cameraMode === 'cockpit') {
             const cockpitLongOffset = -longG * 0.055;
             _camTargetPos
               .copy(playerMesh.position)
-              .addScaledVector(_camForward, 0.34 + cockpitLongOffset)
-              .addScaledVector(_camUp, 0.87 + vibY * 0.72)
+              .addScaledVector(_camForward, 0.21 + cockpitLongOffset)
+              .addScaledVector(_camUp, 0.81 + vibY * 0.72)
               .addScaledVector(_camRight, vibX * 0.62);
             camera.position.copy(_camTargetPos);
             _camLookAt
               .copy(_camTargetPos)
-              .addScaledVector(_camForward, 28)
-              .addScaledVector(_camUp, -0.45 + longG * 0.16)
+              .addScaledVector(_camForward, 20)
+              .addScaledVector(_camUp, -1.70 + longG * 0.16)
               .addScaledVector(_camRight, playerCar.steerAngle * 1.45);
             camera.lookAt(_camLookAt);
             camera.rotateZ(lateralRoll * 0.88);
@@ -7864,6 +7870,9 @@ export default function App() {
           }
         } else if (gameState === 'replay' && physicsEngineRef.current && trackDataRef.current) {
           const physics = physicsEngineRef.current;
+          if (physics.carMeshComponents[0]?.headGroup) {
+            physics.carMeshComponents[0].headGroup.visible = true;
+          }
           physics.updateCarLODs(camera.position, activeProfileRef.current?.lodDistanceScale ?? 1);
           const frames = physics.replayFrames;
           if (frames.length > 0) {
