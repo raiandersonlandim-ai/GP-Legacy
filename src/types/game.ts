@@ -17,6 +17,7 @@ export type GameState =
   | 'paused'
   | 'victory_cinematic'
   | 'podium'
+  | 'season_cinematic'
   | 'championship_final'
   | 'replay'
   | 'how_to_play'

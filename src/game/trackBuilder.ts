@@ -48,12 +48,14 @@ import {
   createSculptedMountainGeometry,
   createTrackClearanceChecker,
   createWaterNormalTexture,
+  getPitCorridorConfig,
   isImolaSanternoRiver,
   isMarinaBayHarborWater,
   isMontrealWater,
   isPointInTrackLoop,
   isZandvoortNorthSeaWater,
   PIT_CORRIDOR_T,
+  PitCorridorConfig,
   sampleFootprintTerrainRange,
   samplePitRibbonMetrics,
   sampleTerrainMeshFootprintRange,
@@ -148,6 +150,7 @@ export interface TrackData {
   pitBoxT: number;
   pitLaneOffset: number;
   pitBoxFrame: TrackFrame;
+  pitCorridor?: PitCorridorConfig;
   pitCrewRig: PitCrewRig;
   startMarshalRig: StartMarshalRig;
   grandstandPositions: THREE.Vector3[];
@@ -179,7 +182,8 @@ export interface TrackData {
   dispose: () => void;
 }
 
-export { PIT_CORRIDOR_T, samplePitRibbonMetrics };
+export { PIT_CORRIDOR_T, getPitCorridorConfig, samplePitRibbonMetrics };
+export type { PitCorridorConfig };
 
 export function sampleTrackFrame(track: TrackData, t: number): TrackFrame {
   const n = track.samples;
@@ -286,6 +290,23 @@ export function sampleTrackRunoff(track: TrackData, t: number): { left: number; 
     left: THREE.MathUtils.lerp(track.sampleRunoffLeft[idx0], track.sampleRunoffLeft[idx1], alpha),
     right: THREE.MathUtils.lerp(track.sampleRunoffRight[idx0], track.sampleRunoffRight[idx1], alpha),
   };
+}
+
+export function samplePitSurfaceY(
+  track: TrackData,
+  t: number,
+  lat: number,
+  extraY: number = 0
+): number {
+  const halfW = track.roadWidth * 0.5;
+  const curbW = track.curbWidth ?? 1.7;
+  const pitConfig = track.pitCorridor ?? getPitCorridorConfig(track.theme.id);
+  const metrics = samplePitRibbonMetrics(halfW, curbW, track.pitLaneOffset, t, pitConfig);
+  const tf = sampleTrackFrame(track, t);
+  const roadClampedLat = THREE.MathUtils.clamp(lat, -(halfW + curbW), halfW);
+  const roadSurfaceY = tf.point.y + tf.right.y * roadClampedLat + 0.008;
+  const pitDeckY = tf.point.y + 0.02;
+  return THREE.MathUtils.lerp(roadSurfaceY, pitDeckY, metrics.pitBlend) + extraY;
 }
 
 export function sampleTrackSurfaceDynamic(
@@ -5103,6 +5124,7 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
   const halfW = roadWidth * 0.5;
   const curbW = isClassic80s ? 1.45 : 1.7;
   const wallH = theme.id === 'monaco' ? (isClassic80s ? 1.4 : 1.6) : 1.2;
+  const pitConfig = getPitCorridorConfig(theme.id);
 
   const worldUp = new THREE.Vector3(0, 1, 0);
   const span = Math.max(5, Math.round(samples * 0.011));
@@ -5250,16 +5272,20 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
   }
 
   // Smoothly taper left runoff to 0 before pit entry & back up after pit exit so guardrails seal seamlessly with pit wall
+  const pitEntryBlendStart = Math.max(0.55, pitConfig.entryOpenStart - 0.045);
+  const pitExitBlendSpan = 0.042;
   for (let i = 0; i < samples; i++) {
     const t = i / samples;
     let pitMask = 1;
-    if (t >= 0.880 || t <= 0.012) {
+    const afterExit =
+      t >= pitConfig.exitOpenEnd ? t - pitConfig.exitOpenEnd : t + 1 - pitConfig.exitOpenEnd;
+    if (t >= pitConfig.entryOpenStart && t <= pitConfig.exitOpenEnd) {
       pitMask = 0;
-    } else if (t > 0.835 && t < 0.880) {
-      const u = (t - 0.835) / (0.880 - 0.835);
+    } else if (t > pitEntryBlendStart && t < pitConfig.entryOpenStart) {
+      const u = (t - pitEntryBlendStart) / Math.max(0.005, pitConfig.entryOpenStart - pitEntryBlendStart);
       pitMask = 1 - u * u * (3 - 2 * u);
-    } else if (t > 0.012 && t < 0.056) {
-      const u = (t - 0.012) / (0.056 - 0.012);
+    } else if (afterExit > 0 && afterExit < pitExitBlendSpan) {
+      const u = afterExit / pitExitBlendSpan;
       pitMask = u * u * (3 - 2 * u);
     }
     sampleRunoffLeft[i] *= pitMask;
@@ -5307,6 +5333,8 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
   }
 
   // Self-overlap & curvature safety clamp so opposite hairpins/parallel straights & inside corners never fold or collide barriers
+  const sampleCurbWidthLeft: number[] = new Array(samples).fill(curbW);
+  const sampleCurbWidthRight: number[] = new Array(samples).fill(curbW);
   const sameLevelMinClearLeft: number[] = new Array(samples).fill(9.5);
   const sameLevelMinClearRight: number[] = new Array(samples).fill(9.5);
   for (let i = 0; i < samples; i++) {
@@ -5344,13 +5372,88 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
       const bc = Math.hypot(pNext.x - p.x, pNext.z - p.z);
       const ca = Math.hypot(pPrev.x - pNext.x, pPrev.z - pNext.z);
       const localR = (ab * bc * ca) / (2 * area2);
-      const maxInnerRunoff = Math.max(0.45, localR - halfW - curbW - 0.85);
       const curvSign = curvVecs[i].dot(r);
-      if (curvSign < -0.02) {
+      if (curvSign < -0.015) {
+        const maxInnerCurb = Math.max(0.55, localR - halfW - 0.55);
+        sampleCurbWidthLeft[i] = Math.min(sampleCurbWidthLeft[i], maxInnerCurb);
+        const maxInnerRunoff = Math.max(
+          -(curbW - sampleCurbWidthLeft[i]) + 0.08,
+          localR - (halfW + curbW) - 0.35
+        );
         sampleRunoffLeft[i] = Math.min(sampleRunoffLeft[i], maxInnerRunoff);
-      } else if (curvSign > 0.02) {
+      } else if (curvSign > 0.015) {
+        const maxInnerCurb = Math.max(0.55, localR - halfW - 0.55);
+        sampleCurbWidthRight[i] = Math.min(sampleCurbWidthRight[i], maxInnerCurb);
+        const maxInnerRunoff = Math.max(
+          -(curbW - sampleCurbWidthRight[i]) + 0.08,
+          localR - (halfW + curbW) - 0.35
+        );
         sampleRunoffRight[i] = Math.min(sampleRunoffRight[i], maxInnerRunoff);
       }
+    }
+  }
+  // Smooth inner curb/runoff downward around tight hairpins so width tapers without exceeding local curvature bounds
+  for (let pass = 0; pass < 2; pass++) {
+    const nextCW_L = [...sampleCurbWidthLeft];
+    const nextCW_R = [...sampleCurbWidthRight];
+    const nextRO_L = [...sampleRunoffLeft];
+    const nextRO_R = [...sampleRunoffRight];
+    for (let i = 0; i < samples; i++) {
+      const p = (i - 1 + samples) % samples;
+      const n = (i + 1) % samples;
+      nextCW_L[i] = Math.min(
+        sampleCurbWidthLeft[i],
+        sampleCurbWidthLeft[p] * 0.25 + sampleCurbWidthLeft[i] * 0.5 + sampleCurbWidthLeft[n] * 0.25
+      );
+      nextCW_R[i] = Math.min(
+        sampleCurbWidthRight[i],
+        sampleCurbWidthRight[p] * 0.25 + sampleCurbWidthRight[i] * 0.5 + sampleCurbWidthRight[n] * 0.25
+      );
+      nextRO_L[i] = Math.min(
+        sampleRunoffLeft[i],
+        sampleRunoffLeft[p] * 0.25 + sampleRunoffLeft[i] * 0.5 + sampleRunoffLeft[n] * 0.25
+      );
+      nextRO_R[i] = Math.min(
+        sampleRunoffRight[i],
+        sampleRunoffRight[p] * 0.25 + sampleRunoffRight[i] * 0.5 + sampleRunoffRight[n] * 0.25
+      );
+    }
+    for (let i = 0; i < samples; i++) {
+      sampleCurbWidthLeft[i] = nextCW_L[i];
+      sampleCurbWidthRight[i] = nextCW_R[i];
+      sampleRunoffLeft[i] = nextRO_L[i];
+      sampleRunoffRight[i] = nextRO_R[i];
+    }
+  }
+  // Exact algebraic non-folding guarantee along every adjacent pair i -> i+1 (covers tightest hairpins & chicane reversals)
+  for (let i = 0; i < samples; i++) {
+    const next = (i + 1) % samples;
+    const tNow = sampleTangents[i];
+    const ds =
+      (samplePoints[next].x - samplePoints[i].x) * tNow.x +
+      (samplePoints[next].y - samplePoints[i].y) * tNow.y +
+      (samplePoints[next].z - samplePoints[i].z) * tNow.z;
+    if (ds <= 0.05) continue;
+    const sinNext =
+      sampleBinormals[next].x * tNow.x +
+      sampleBinormals[next].y * tNow.y +
+      sampleBinormals[next].z * tNow.z;
+    if (sinNext > 1e-4) {
+      const maxOuterDist = Math.max(4.8, (ds * 0.90) / sinNext);
+      const maxHwL = Math.max(4.4, maxOuterDist - 0.30);
+      sampleHalfWidthLeft[next] = Math.min(sampleHalfWidthLeft[next], maxHwL);
+      const hwLNow = sampleHalfWidthLeft[next];
+      const maxCurbL = Math.max(0.24, maxOuterDist - hwLNow - 0.04);
+      sampleCurbWidthLeft[next] = Math.min(sampleCurbWidthLeft[next], maxCurbL);
+      sampleRunoffLeft[next] = Math.min(sampleRunoffLeft[next], maxOuterDist - (halfW + curbW));
+    } else if (sinNext < -1e-4) {
+      const maxOuterDist = Math.max(4.8, (ds * 0.90) / (-sinNext));
+      const maxHwR = Math.max(4.4, maxOuterDist - 0.30);
+      sampleHalfWidthRight[next] = Math.min(sampleHalfWidthRight[next], maxHwR);
+      const hwRNow = sampleHalfWidthRight[next];
+      const maxCurbR = Math.max(0.24, maxOuterDist - hwRNow - 0.04);
+      sampleCurbWidthRight[next] = Math.min(sampleCurbWidthRight[next], maxCurbR);
+      sampleRunoffRight[next] = Math.min(sampleRunoffRight[next], maxOuterDist - (halfW + curbW));
     }
   }
 
@@ -5422,7 +5525,7 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
       if (curv.length() > 0.11) {
         const outerSign = curv.dot(sampleBinormals[i]) > 0 ? -1 : 1;
         if (outerSign < 0) {
-          if (!(tCur >= 0.825 || tCur <= 0.025) && sampleRunoffLeft[i] >= 4.4) {
+          if (!(tCur >= pitConfig.entryOpenStart - 0.05 || tCur <= 0.025) && sampleRunoffLeft[i] >= 4.4) {
             gravelFactorLeft[i] = 1;
           }
         } else {
@@ -5486,8 +5589,8 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
     const rR = sampleRunoffRight[idx];
     const hwL = sampleHalfWidthLeft[idx];
     const hwR = sampleHalfWidthRight[idx];
-    const curbWL = curbW;
-    const curbWR = curbW;
+    const curbWL = sampleCurbWidthLeft[idx];
+    const curbWR = sampleCurbWidthRight[idx];
 
     const leftPt = pt.clone().addScaledVector(right, -hwL);
     const rightPt = pt.clone().addScaledVector(right, hwR);
@@ -5637,15 +5740,15 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
     const wallV = (i / samples) * (trackLength / 6);
     wallUvs.push(0, wallV, 1, wallV, 0, wallV, 1, wallV);
 
-    const pitEntryStartIdx = Math.floor(PIT_CORRIDOR_T.entryOpenStart * samples);
-    const pitExitEndIdx = Math.ceil(PIT_CORRIDOR_T.exitOpenEnd * samples);
+    const pitEntryStartIdx = Math.floor(pitConfig.entryOpenStart * samples);
+    const pitExitEndIdx = Math.ceil(pitConfig.exitOpenEnd * samples);
 
     if (i < samples) {
       const nextIdx = (i + 1) % samples;
       const inPitZone = i >= pitEntryStartIdx && i < pitExitEndIdx;
       const inPitOpeningGap =
-        (i >= pitEntryStartIdx && i < Math.floor(PIT_CORRIDOR_T.dividerStart * samples)) ||
-        (i >= Math.ceil(PIT_CORRIDOR_T.dividerEnd * samples) && i < pitExitEndIdx);
+        (i >= pitEntryStartIdx && i < Math.floor(pitConfig.dividerStart * samples)) ||
+        (i >= Math.ceil(pitConfig.dividerEnd * samples) && i < pitExitEndIdx);
       const rRowA = i * 5;
       const rRowB = (i + 1) * 5;
       const avgCurvature =
@@ -5673,14 +5776,17 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
 
       const vA = i * 6;
       const vB = (i + 1) * 6;
-      if (!inPitZone && Math.max(rL, sampleRunoffLeft[nextIdx]) > 0.05) {
+      const nextBarrierL = Math.max(
+        (sampleHalfWidthLeft[nextIdx] || halfW) + sampleCurbWidthLeft[nextIdx] + 0.02,
+        halfW + curbW + sampleRunoffLeft[nextIdx]
+      );
+      const nextVergeL = nextBarrierL - ((sampleHalfWidthLeft[nextIdx] || halfW) + sampleCurbWidthLeft[nextIdx]);
+      if (!inPitZone && Math.max(barrierLeftDist - (hwL + curbWL), nextVergeL) > 0.025) {
         vergeIndices.push(vA + 1, vA, vB + 1, vA, vB, vB + 1);
         vergeIndices.push(vA + 2, vA + 1, vB + 2, vA + 1, vB + 1, vB + 2);
       }
-      if (Math.max(rR, sampleRunoffRight[nextIdx]) > 0.05) {
-        vergeIndices.push(vA + 3, vA + 4, vB + 3, vA + 4, vB + 4, vB + 3);
-        vergeIndices.push(vA + 4, vA + 5, vB + 4, vA + 5, vB + 5, vB + 4);
-      }
+      vergeIndices.push(vA + 3, vA + 4, vB + 3, vA + 4, vB + 4, vB + 3);
+      vergeIndices.push(vA + 4, vA + 5, vB + 4, vA + 5, vB + 5, vB + 4);
 
       // Spline-curved gravel trap emission strictly within outer verge corridor
       const emitGravelRow = (sideSign: -1 | 1, factor: number, rSide: number, prevRow: number): number => {
@@ -5845,14 +5951,15 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
       const maxLatRight = Math.max(0.4, sampleHalfWidthRight[i] - lineHalfW - 0.72);
       let minLatLeft = -Math.max(0.4, sampleHalfWidthLeft[i] - lineHalfW - 0.72);
       if (
-        tCur >= PIT_CORRIDOR_T.entryOpenStart - 0.012 &&
-        tCur <= PIT_CORRIDOR_T.exitOpenEnd + 0.008
+        tCur >= pitConfig.entryOpenStart - 0.012 &&
+        tCur <= pitConfig.exitOpenEnd + 0.008
       ) {
         const pitM = samplePitRibbonMetrics(
           halfW,
           curbW,
           -(halfW + 4.8),
-          tCur
+          tCur,
+          pitConfig
         );
         minLatLeft = Math.max(minLatLeft, pitM.dividerLat + lineHalfW + 0.6);
       }
@@ -6528,7 +6635,7 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
     }
   }
 
-  const pitBoxT = 0.955;
+  const pitBoxT = pitConfig.pitBoxT;
   const pitLaneOffset = -(halfW + 4.8);
   const terrainSegs =
     gd.sceneryDetail === 'extreme'
@@ -6694,12 +6801,12 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
     };
 
     const tmpWallUp = new THREE.Vector3();
-    const totalLenSpan = (PIT_CORRIDOR_T.exitOpenEnd - PIT_CORRIDOR_T.entryOpenStart) * trackLength;
+    const totalLenSpan = (pitConfig.exitOpenEnd - pitConfig.entryOpenStart) * trackLength;
     for (let s = 0; s <= pitSegs; s++) {
       const u = s / pitSegs;
-      const t = THREE.MathUtils.lerp(PIT_CORRIDOR_T.entryOpenStart, PIT_CORRIDOR_T.exitOpenEnd, u);
+      const t = THREE.MathUtils.lerp(pitConfig.entryOpenStart, pitConfig.exitOpenEnd, u);
       const tf = sampleTrackFrame(tmpTrackData, t);
-      const metrics = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, t);
+      const metrics = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, t, pitConfig);
 
       const outerEdgeLat = metrics.outerBarrierLat - 0.15;
       const innerEdgeLat = metrics.innerEdgeLat + 0.15;
@@ -6766,7 +6873,7 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
     pitOuterWallMesh.matrixAutoUpdate = false;
     sceneryGroup.add(pitOuterWallMesh);
 
-    // Spline-following Concrete Pit Divider Wall separating Main Track & Pit Straight (t = 0.932 .. 0.972)
+    // Spline-following Concrete Pit Divider Wall separating Main Track & Pit Straight
     const divSegs = 28;
     const divHalfThick = 0.24;
     const divHeight = 1.05;
@@ -6775,9 +6882,9 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
     const divIndices: number[] = [];
     for (let s = 0; s <= divSegs; s++) {
       const u = s / divSegs;
-      const t = THREE.MathUtils.lerp(PIT_CORRIDOR_T.dividerStart, PIT_CORRIDOR_T.dividerEnd, u);
+      const t = THREE.MathUtils.lerp(pitConfig.dividerStart, pitConfig.dividerEnd, u);
       const tf = sampleTrackFrame(tmpTrackData, t);
-      const metrics = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, t);
+      const metrics = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, t, pitConfig);
       const cPt = tf.point.clone().addScaledVector(tf.right, metrics.dividerLat);
       const pitDeckY = tf.point.y + 0.02;
       const trackEdgeY =
@@ -6833,12 +6940,15 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
     const arrowGeo = new THREE.BoxGeometry(0.95, 0.02, 2.4);
     const stripeGeo = new THREE.BoxGeometry(0.22, 0.02, 3.6);
     const stripeBasis = new THREE.Matrix4();
-    const entryGuideTs = [0.890, 0.901, 0.913, 0.924];
+    const entryStep = Math.max(0.002, (pitConfig.dividerStart - pitConfig.entryOpenStart) * 0.14);
+    const entryGuideTs = [0.14, 0.38, 0.62, 0.86].map((u) =>
+      THREE.MathUtils.lerp(pitConfig.entryOpenStart, pitConfig.dividerStart, u)
+    );
     entryGuideTs.forEach((gt) => {
       const tf = sampleTrackFrame(tmpTrackData, gt);
-      const tfNext = sampleTrackFrame(tmpTrackData, gt + 0.006);
-      const m = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, gt);
-      const mNext = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, gt + 0.006);
+      const tfNext = sampleTrackFrame(tmpTrackData, gt + entryStep);
+      const m = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, gt, pitConfig);
+      const mNext = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, gt + entryStep, pitConfig);
       const p0 = tf.point.clone().addScaledVector(tf.right, m.centerLat);
       const p1 = tfNext.point.clone().addScaledVector(tfNext.right, mNext.centerLat);
       p0.y = samplePitCorridorSurfaceY(tf, m, m.centerLat, 0.015);
@@ -6859,12 +6969,15 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
       sceneryGroup.add(stripe);
     });
 
-    const exitGuideTs = [0.976, 0.984];
+    const exitStep = Math.max(0.002, (pitConfig.exitOpenEnd - pitConfig.dividerEnd) * 0.22);
+    const exitGuideTs = [0.24, 0.64].map((u) =>
+      THREE.MathUtils.lerp(pitConfig.dividerEnd, pitConfig.exitOpenEnd, u)
+    );
     exitGuideTs.forEach((gt) => {
       const tf = sampleTrackFrame(tmpTrackData, gt);
-      const tfNext = sampleTrackFrame(tmpTrackData, gt + 0.006);
-      const m = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, gt);
-      const mNext = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, gt + 0.006);
+      const tfNext = sampleTrackFrame(tmpTrackData, gt + exitStep);
+      const m = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, gt, pitConfig);
+      const mNext = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, gt + exitStep, pitConfig);
       const p0 = tf.point.clone().addScaledVector(tf.right, m.centerLat);
       const p1 = tfNext.point.clone().addScaledVector(tfNext.right, mNext.centerLat);
       p0.y = samplePitCorridorSurfaceY(tf, m, m.centerLat, 0.015);
@@ -6891,7 +7004,7 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
       boardWidth: number = 3.6
     ) => {
       const tf = sampleTrackFrame(tmpTrackData, tPos);
-      const m = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, tPos);
+      const m = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, tPos, pitConfig);
       const basePos = tf.point.clone().addScaledVector(tf.right, latPos);
       const pitBaseY = samplePitCorridorSurfaceY(tf, m, latPos, -0.02);
       if (withAttenuator) {
@@ -6955,7 +7068,7 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
 
     // 1) Pit Entry Portal Sign just outside the barrier opening lip
     buildPitSign(
-      PIT_CORRIDOR_T.entryOpenStart - 0.002,
+      pitConfig.entryOpenStart - 0.002,
       -(halfW + curbW + 1.15),
       '◄ BOXES / PIT IN',
       'ENTRADA DOS BOXES',
@@ -6967,9 +7080,9 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
       4.0
     );
 
-    // 2) Pit Fork Attenuator Nose & Speed Limiter Sign at Divider Start (t = 0.932)
+    // 2) Pit Fork Attenuator Nose & Speed Limiter Sign at Divider Start
     buildPitSign(
-      PIT_CORRIDOR_T.dividerStart,
+      pitConfig.dividerStart,
       -(halfW + 1.05),
       'PIT LANE 80',
       'LIMITE NOS BOXES',
@@ -6981,9 +7094,9 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
       2.8
     );
 
-    // 3) Pit Exit Attenuator Nose & Exit Sign at Divider End (t = 0.972)
+    // 3) Pit Exit Attenuator Nose & Exit Sign at Divider End
     buildPitSign(
-      PIT_CORRIDOR_T.dividerEnd,
+      pitConfig.dividerEnd,
       -(halfW + 1.05),
       'SAÍDA BOXES ►',
       'RETORNO À PISTA',
@@ -6995,9 +7108,9 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
       3.2
     );
 
-    // 4) Main Track Merge Warning Sign at Pit Exit End (t = 0.993)
+    // 4) Main Track Merge Warning Sign at Pit Exit End
     buildPitSign(
-      PIT_CORRIDOR_T.exitOpenEnd,
+      pitConfig.exitOpenEnd,
       -(halfW + curbW + 1.15),
       'PIT EXIT ▲',
       'ATENÇÃO SAÍDA BOXES',
@@ -7302,6 +7415,7 @@ export function buildTrack(themeId: string, eraOptions?: BuildTrackOptions): Tra
     pitBoxT,
     pitLaneOffset,
     pitBoxFrame,
+    pitCorridor: pitConfig,
     pitCrewRig: sceneryBuild.pitCrewRig,
     startMarshalRig,
     grandstandPositions: sceneryBuild.grandstandPositions,
@@ -7384,6 +7498,7 @@ function buildThemeScenery(
   const parsedEraYear = parsedEraMatch ? Number(parsedEraMatch[0]) : null;
   const isHistoricEra = Boolean(parsedEraYear && parsedEraYear <= 1994);
   const buildingColliders: BuildingCollider[] = [];
+  const pitConfig = getPitCorridorConfig(themeId);
   const checker = createTrackClearanceChecker(
     samplePoints,
     sampleBinormals,
@@ -7391,7 +7506,8 @@ function buildThemeScenery(
     curbW,
     pitLaneOffset,
     sampleRunoffLeft,
-    sampleRunoffRight
+    sampleRunoffRight,
+    pitConfig
   );
   const getRunoff = (tVal: number, side: number) => {
     const idx = Math.floor((((tVal % 1) + 1) % 1) * samples) % samples;
@@ -8028,7 +8144,7 @@ function buildThemeScenery(
       const yaw = Math.atan2(tan.x, tan.z);
       const secIdx = Math.min(SECTOR_COUNT - 1, Math.floor(t * SECTOR_COUNT));
       for (const side of [-1, 1]) {
-        if (side === -1 && t >= PIT_CORRIDOR_T.entryOpenStart && t <= PIT_CORRIDOR_T.exitOpenEnd) continue;
+        if (side === -1 && t >= pitConfig.entryOpenStart && t <= pitConfig.exitOpenEnd) continue;
         const rSide = side < 0 ? sampleRunoffLeft[i] : sampleRunoffRight[i];
         const postDist = halfW + curbW + rSide + 0.18;
         const pPos = pt
@@ -8084,14 +8200,20 @@ function buildThemeScenery(
   // Orange safety cones hugging outer pit shoulder & divider noses (strictly clear of driving line)
   const coneGeo = new THREE.ConeGeometry(0.24, 0.68, 8);
   const coneMat = new THREE.MeshStandardMaterial({ color: '#f97316', roughness: 0.45 });
-  const coneTs = [0.898, 0.912, 0.925, 0.977, 0.986];
+  const coneTs = [
+    THREE.MathUtils.lerp(pitConfig.entryOpenStart, pitConfig.dividerStart, 0.29),
+    THREE.MathUtils.lerp(pitConfig.entryOpenStart, pitConfig.dividerStart, 0.58),
+    THREE.MathUtils.lerp(pitConfig.entryOpenStart, pitConfig.dividerStart, 0.85),
+    THREE.MathUtils.lerp(pitConfig.dividerEnd, pitConfig.exitOpenEnd, 0.24),
+    THREE.MathUtils.lerp(pitConfig.dividerEnd, pitConfig.exitOpenEnd, 0.67),
+  ];
   const coneInst = new THREE.InstancedMesh(coneGeo, coneMat, coneTs.length);
   coneTs.forEach((ct, idx) => {
     const cf = sampleTrackFrame(
       { samplePoints, sampleTangents, sampleNormals, sampleBinormals, samples } as TrackData,
       ct
     );
-    const m = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, ct);
+    const m = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, ct, pitConfig);
     const lat = m.outerBarrierLat + 0.42;
     const cPos = cf.point.clone().addScaledVector(cf.right, lat);
     const roadClampedLat = THREE.MathUtils.clamp(lat, -(halfW + curbW), halfW);
@@ -8156,9 +8278,14 @@ function buildThemeScenery(
     return curve.getPointAt(bestT).y + 0.02;
   };
 
+  const pitHorizontalFwd = new THREE.Vector3(pitBoxFrame.tangent.x, 0, pitBoxFrame.tangent.z);
+  if (pitHorizontalFwd.lengthSq() < 1e-6) pitHorizontalFwd.copy(zForward);
+  else pitHorizontalFwd.normalize();
+  const pitHorizontalRight = new THREE.Vector3().crossVectors(pitHorizontalFwd, worldUp).normalize();
+
   const samplePitLocalDeltaY = (lx: number, lz: number): number => {
-    const wx = pitApronOrigin.x - pitBoxFrame.right.x * lx + pitBoxFrame.tangent.x * lz;
-    const wz = pitApronOrigin.z - pitBoxFrame.right.z * lx + pitBoxFrame.tangent.z * lz;
+    const wx = pitApronOrigin.x - pitHorizontalRight.x * lx + pitHorizontalFwd.x * lz;
+    const wz = pitApronOrigin.z - pitHorizontalRight.z * lx + pitHorizontalFwd.z * lz;
     return sampleSplinePitDeckWorldY(wx, wz) - pitApronOriginY;
   };
 
@@ -8590,13 +8717,13 @@ function buildThemeScenery(
   const pitWorldPos = pitApronOrigin.clone();
   pitWorldPos.y = pitApronOriginY;
   pitApronGroup.position.copy(pitWorldPos);
-  pitApronGroup.quaternion.setFromUnitVectors(zForward, pitBoxFrame.tangent);
+  pitApronGroup.quaternion.setFromUnitVectors(zForward, pitHorizontalFwd);
   group.add(pitApronGroup);
   checker.registerFootprint(pitWorldPos.x, pitWorldPos.z, 14);
 
-  // Register solid colliders for the full Pit Garage & Race Control Tower structures (local +X = -pitBoxFrame.right)
-  const pitYaw = Math.atan2(pitBoxFrame.tangent.x, pitBoxFrame.tangent.z);
-  const localXToWorld = new THREE.Vector3(-pitBoxFrame.right.x, 0, -pitBoxFrame.right.z).normalize();
+  // Register solid colliders for the full Pit Garage & Race Control Tower structures (local +X = -pitHorizontalRight)
+  const pitYaw = Math.atan2(pitHorizontalFwd.x, pitHorizontalFwd.z);
+  const localXToWorld = pitHorizontalRight.clone().negate();
   const garPos = pitWorldPos.clone().addScaledVector(localXToWorld, 8.6);
   checker.registerFootprint(garPos.x, garPos.z, 12);
   const garGround = meshTerrainRange(garPos.x, garPos.z, 34.0);
@@ -8622,7 +8749,7 @@ function buildThemeScenery(
   const towerPos = pitWorldPos
     .clone()
     .addScaledVector(localXToWorld, 10.2)
-    .addScaledVector(pitBoxFrame.tangent, 38);
+    .addScaledVector(pitHorizontalFwd, 38);
   checker.registerFootprint(towerPos.x, towerPos.z, 5.0);
   const towerPadGround = meshTerrainRange(towerPos.x, towerPos.z, 4.5);
   const towerDeckY = pitApronOriginY + towerDy;
@@ -8896,11 +9023,11 @@ function buildThemeScenery(
     // 2) Pit Wall Divider Continuous Wraps (6.5m x 1.08m x 0.56m straddling the concrete wall cleanly on both sides, tier 0)
     const pitPanelW = 6.5;
     const pitDivStep = Math.max(1, Math.round((isHistoricEra ? 14.5 : 6.9) / stepDist));
-    const pitDivStartIdx = Math.ceil((PIT_CORRIDOR_T.dividerStart + 0.002) * samples);
-    const pitDivEndIdx = Math.floor((PIT_CORRIDOR_T.dividerEnd - 0.002) * samples);
+    const pitDivStartIdx = Math.ceil((pitConfig.dividerStart + 0.002) * samples);
+    const pitDivEndIdx = Math.floor((pitConfig.dividerEnd - 0.002) * samples);
     for (let i = pitDivStartIdx; i <= pitDivEndIdx; i += pitDivStep) {
       const tVal = i / samples;
-      const metrics = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, tVal);
+      const metrics = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, tVal, pitConfig);
       const divLatAbs = Math.abs(metrics.dividerLat);
       const pitWallBaseRelY =
         Math.max(0.02, sampleBinormals[i].y * THREE.MathUtils.clamp(metrics.dividerLat, -(halfW + curbW), -halfW)) -
@@ -9323,12 +9450,12 @@ function buildThemeScenery(
 
   // A) Pit Divider Wall Boards
   const pitDivStep = Math.max(2, Math.round(11.8 / stepDist));
-  const pitDivStartIdx = Math.ceil((PIT_CORRIDOR_T.dividerStart + 0.0025) * samples);
-  const pitDivEndIdx = Math.floor((PIT_CORRIDOR_T.dividerEnd - 0.0025) * samples);
+  const pitDivStartIdx = Math.ceil((pitConfig.dividerStart + 0.0025) * samples);
+  const pitDivEndIdx = Math.floor((pitConfig.dividerEnd - 0.0025) * samples);
   let pitDivBrand = 0;
   for (let i = pitDivStartIdx; i <= pitDivEndIdx; i += pitDivStep) {
     const tVal = i / samples;
-    const metrics = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, tVal);
+    const metrics = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, tVal, pitConfig);
     const divLatAbs = Math.abs(metrics.dividerLat);
     const pitWallRelY =
       Math.max(0.02, sampleBinormals[i].y * THREE.MathUtils.clamp(metrics.dividerLat, -(halfW + curbW), -halfW)) -
@@ -13572,7 +13699,7 @@ function buildThemeScenery(
         const norm = sampleNormals[i];
         const outer: -1 | 1 = curvVecs[i].dot(right) > 0 ? -1 : 1;
         const rOuter = outer < 0 ? sampleRunoffLeft[i] : sampleRunoffRight[i];
-        if (outer === -1 && tCur >= PIT_CORRIDOR_T.entryOpenStart && tCur <= PIT_CORRIDOR_T.exitOpenEnd) {
+        if (outer === -1 && tCur >= pitConfig.entryOpenStart && tCur <= pitConfig.exitOpenEnd) {
           continue;
         }
         const dist = halfW + curbW + rOuter + 0.08;

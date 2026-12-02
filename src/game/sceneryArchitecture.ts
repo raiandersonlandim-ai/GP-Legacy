@@ -4,18 +4,54 @@ import { markPerfCategory } from '../utils/perfFlags';
 
 export const TRACK_CORRIDOR_MARGIN = 4.0;
 
-export const PIT_CORRIDOR_T = {
+export interface PitCorridorConfig {
+  entryOpenStart: number;
+  dividerStart: number;
+  pitBoxT: number;
+  dividerEnd: number;
+  exitOpenEnd: number;
+}
+
+export const PIT_CORRIDOR_T: PitCorridorConfig = {
   entryOpenStart: 0.884,
   dividerStart: 0.932,
+  pitBoxT: 0.955,
   dividerEnd: 0.972,
   exitOpenEnd: 0.993,
-} as const;
+};
+
+export const TRACK_PIT_CORRIDOR_CONFIGS: Record<string, PitCorridorConfig> = {
+  interlagos: { entryOpenStart: 0.884, dividerStart: 0.932, pitBoxT: 0.955, dividerEnd: 0.972, exitOpenEnd: 0.993 },
+  monza: { entryOpenStart: 0.884, dividerStart: 0.932, pitBoxT: 0.955, dividerEnd: 0.972, exitOpenEnd: 0.993 },
+  suzuka: { entryOpenStart: 0.892, dividerStart: 0.928, pitBoxT: 0.955, dividerEnd: 0.976, exitOpenEnd: 0.993 },
+  hungaroring: { entryOpenStart: 0.898, dividerStart: 0.930, pitBoxT: 0.955, dividerEnd: 0.977, exitOpenEnd: 0.993 },
+  red_bull_ring: { entryOpenStart: 0.903, dividerStart: 0.932, pitBoxT: 0.956, dividerEnd: 0.978, exitOpenEnd: 0.993 },
+  nurburgring: { entryOpenStart: 0.906, dividerStart: 0.934, pitBoxT: 0.957, dividerEnd: 0.978, exitOpenEnd: 0.993 },
+  monaco: { entryOpenStart: 0.909, dividerStart: 0.930, pitBoxT: 0.954, dividerEnd: 0.977, exitOpenEnd: 0.994 },
+  zandvoort: { entryOpenStart: 0.916, dividerStart: 0.938, pitBoxT: 0.959, dividerEnd: 0.979, exitOpenEnd: 0.994 },
+  donington: { entryOpenStart: 0.922, dividerStart: 0.940, pitBoxT: 0.960, dividerEnd: 0.980, exitOpenEnd: 0.994 },
+  marina_bay: { entryOpenStart: 0.923, dividerStart: 0.940, pitBoxT: 0.960, dividerEnd: 0.980, exitOpenEnd: 0.994 },
+  cota: { entryOpenStart: 0.929, dividerStart: 0.944, pitBoxT: 0.963, dividerEnd: 0.981, exitOpenEnd: 0.994 },
+  spa: { entryOpenStart: 0.937, dividerStart: 0.950, pitBoxT: 0.965, dividerEnd: 0.980, exitOpenEnd: 0.994 },
+  silverstone: { entryOpenStart: 0.940, dividerStart: 0.952, pitBoxT: 0.967, dividerEnd: 0.981, exitOpenEnd: 0.994 },
+  imola: { entryOpenStart: 0.945, dividerStart: 0.957, pitBoxT: 0.969, dividerEnd: 0.982, exitOpenEnd: 0.994 },
+  montreal: { entryOpenStart: 0.946, dividerStart: 0.958, pitBoxT: 0.970, dividerEnd: 0.983, exitOpenEnd: 0.994 },
+  yas_marina: { entryOpenStart: 0.950, dividerStart: 0.960, pitBoxT: 0.972, dividerEnd: 0.984, exitOpenEnd: 0.994 },
+};
+
+export function getPitCorridorConfig(themeId?: string): PitCorridorConfig {
+  if (themeId && TRACK_PIT_CORRIDOR_CONFIGS[themeId]) {
+    return TRACK_PIT_CORRIDOR_CONFIGS[themeId];
+  }
+  return PIT_CORRIDOR_T;
+}
 
 export function samplePitRibbonMetrics(
   halfW: number,
   curbW: number,
   pitLaneOffset: number,
-  t: number
+  t: number,
+  pitConfig: PitCorridorConfig = PIT_CORRIDOR_T
 ): {
   inPitZone: boolean;
   inEntryOpening: boolean;
@@ -27,7 +63,7 @@ export function samplePitRibbonMetrics(
   dividerLat: number;
   pitBlend: number;
 } {
-  const { entryOpenStart, dividerStart, dividerEnd, exitOpenEnd } = PIT_CORRIDOR_T;
+  const { entryOpenStart, dividerStart, dividerEnd, exitOpenEnd } = pitConfig;
   const dividerLat = -(halfW + 1.05);
   const pitStraightOuterLat = pitLaneOffset - 3.9;
   const trackOuterLipLat = -(halfW + curbW);
@@ -58,14 +94,14 @@ export function samplePitRibbonMetrics(
 
   if (t < dividerStart) {
     inEntryOpening = true;
-    const u = Math.max(0, Math.min(1, (t - entryOpenStart) / (dividerStart - entryOpenStart)));
+    const u = Math.max(0, Math.min(1, (t - entryOpenStart) / Math.max(1e-4, dividerStart - entryOpenStart)));
     pitBlend = smooth(Math.pow(u, 0.58));
   } else if (t <= dividerEnd) {
     inDividerZone = true;
     pitBlend = 1;
   } else {
     inExitOpening = true;
-    const u = Math.max(0, Math.min(1, (t - dividerEnd) / (exitOpenEnd - dividerEnd)));
+    const u = Math.max(0, Math.min(1, (t - dividerEnd) / Math.max(1e-4, exitOpenEnd - dividerEnd)));
     pitBlend = 1 - smooth(Math.pow(u, 1.15));
   }
 
@@ -263,13 +299,14 @@ export function createTrackClearanceChecker(
   curbW: number,
   pitLaneOffset: number,
   sampleRunoffLeft?: number[],
-  sampleRunoffRight?: number[]
+  sampleRunoffRight?: number[],
+  pitConfig: PitCorridorConfig = PIT_CORRIDOR_T
 ): TrackClearanceChecker {
   const n = samplePoints.length;
   const spatial = getSplineSpatialData(samplePoints);
   const placed: PlacedFootprint[] = [];
-  const pitStartIdx = Math.floor(n * PIT_CORRIDOR_T.entryOpenStart);
-  const pitEndIdx = Math.ceil(n * PIT_CORRIDOR_T.exitOpenEnd);
+  const pitStartIdx = Math.floor(n * pitConfig.entryOpenStart);
+  const pitEndIdx = Math.ceil(n * pitConfig.exitOpenEnd);
   let lastClosestIdx = 0;
 
   const getRunoffAt = (t: number): { left: number; right: number } => {
@@ -351,8 +388,8 @@ export function createTrackClearanceChecker(
       if (pitLaneOffset !== 0 && i >= pitStartIdx && i <= pitEndIdx) {
         const tA = i / n;
         const tB = Math.min(0.999999, (i + 1) / n);
-        const mA = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, tA);
-        const mB = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, tB);
+        const mA = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, tA, pitConfig);
+        const mB = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, tB, pitConfig);
         const pax = ptA.x + rightA.x * mA.centerLat;
         const paz = ptA.z + rightA.z * mA.centerLat;
         const pbx = ptB.x + rightB.x * mB.centerLat;
@@ -372,7 +409,8 @@ export function createTrackClearanceChecker(
           halfW,
           curbW,
           pitLaneOffset,
-          THREE.MathUtils.lerp(tA, tB, pu)
+          THREE.MathUtils.lerp(tA, tB, pu),
+          pitConfig
         );
         const pitHalf = 0.5 * (mP.innerEdgeLat - mP.outerBarrierLat);
         const pitReq = Math.max(3.6, pitHalf + 0.65);
@@ -5758,14 +5796,15 @@ function queryClosestSplineCorridor(
   sampleRunoffLeft?: number[],
   sampleRunoffRight?: number[],
   hintIdx?: number,
-  pitFlatYOverride?: number
+  pitFlatYOverride?: number,
+  pitConfig: PitCorridorConfig = PIT_CORRIDOR_T
 ): ClosestCorridorSample {
   const spatial = getSplineSpatialData(samplePoints);
   const nTrack = spatial.n;
   const pitFlatY = pitFlatYOverride ?? spatial.pitFlatY;
   void pitFlatY;
-  const pitStartIdx = Math.floor(nTrack * PIT_CORRIDOR_T.entryOpenStart);
-  const pitEndIdx = Math.ceil(nTrack * PIT_CORRIDOR_T.exitOpenEnd);
+  const pitStartIdx = Math.floor(nTrack * pitConfig.entryOpenStart);
+  const pitEndIdx = Math.ceil(nTrack * pitConfig.exitOpenEnd);
 
   let bestEdgeClearance = Infinity;
   let bestDist = Infinity;
@@ -5840,7 +5879,10 @@ function queryClosestSplineCorridor(
     const mainAsphaltY = cy + ry * clampedLat;
     const segT = (i + u) / nTrack;
     const mainInPitPad = Boolean(
-      rightA && segT >= 0.915 && segT <= 0.985 && latSigned < -(halfW + 1.0)
+      rightA &&
+        segT >= pitConfig.entryOpenStart &&
+        segT <= pitConfig.exitOpenEnd &&
+        latSigned < -(halfW + 1.0)
     );
 
     if (mainEdgeClear <= 25.0) {
@@ -5866,8 +5908,8 @@ function queryClosestSplineCorridor(
     if (pitLaneOffset !== 0 && rightA && rightB && i >= pitStartIdx && i <= pitEndIdx) {
       const tA = i / nTrack;
       const tB = Math.min(0.999999, (i + 1) / nTrack);
-      const mA = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, tA);
-      const mB = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, tB);
+      const mA = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, tA, pitConfig);
+      const mB = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, tB, pitConfig);
 
       const pax = ptA.x + rightA.x * mA.centerLat;
       const paz = ptA.z + rightA.z * mA.centerLat;
@@ -5885,7 +5927,7 @@ function queryClosestSplineCorridor(
       const pDist = Math.hypot(wx - pcx, wz - pcz);
 
       const tPit = THREE.MathUtils.lerp(tA, tB, pu);
-      const mP = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, tPit);
+      const mP = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, tPit, pitConfig);
       const pitHalfW = 0.5 * (mP.innerEdgeLat - mP.outerBarrierLat);
       const pitLocalRunoff = 0.65;
       const pitCorrW = pitHalfW + pitLocalRunoff + TRACK_CORRIDOR_MARGIN;
@@ -6007,6 +6049,7 @@ function computeTrackTerrainPointY(
   nearestY: number;
   closestIdx: number;
 } {
+  const pitConfig = getPitCorridorConfig(themeId);
   const closest = queryClosestSplineCorridor(
     wx,
     wz,
@@ -6018,7 +6061,8 @@ function computeTrackTerrainPointY(
     sampleRunoffLeft,
     sampleRunoffRight,
     hintIdx,
-    pitFlatYOverride
+    pitFlatYOverride,
+    pitConfig
   );
   const isInfield = isPointInTrackLoop(wx, wz, samplePoints);
   const corridorW = halfW + curbW + closest.localRunoff + TRACK_CORRIDOR_MARGIN;
@@ -6391,10 +6435,11 @@ export function buildTrackTerrainMesh(
 
   // Exact O(log segs) Spline-to-Grid anti-clipping sweep across centerline, road, curbs, full verges, barrier shoulders, and pit lane
   const nTrack = spatial.n;
+  const pitConfig = getPitCorridorConfig(themeId);
   const rLeftArr = options?.sampleRunoffLeft;
   const rRightArr = options?.sampleRunoffRight;
-  const pitStartIdx = Math.floor(nTrack * PIT_CORRIDOR_T.entryOpenStart);
-  const pitEndIdx = Math.ceil(nTrack * PIT_CORRIDOR_T.exitOpenEnd);
+  const pitStartIdx = Math.floor(nTrack * pitConfig.entryOpenStart);
+  const pitEndIdx = Math.ceil(nTrack * pitConfig.exitOpenEnd);
   const clampGridPoint = (wx: number, wz: number, roadY: number) => {
     if (wx < gridX[0] || wx > gridX[segs] || wz < gridZ[0] || wz > gridZ[segs]) return;
     let loX = 0;
@@ -6504,7 +6549,7 @@ export function buildTrackTerrainMesh(
       }
       if (pitLaneOffset !== 0 && i >= pitStartIdx && i <= pitEndIdx) {
         const tPit = (i + u) / nTrack;
-        const mP = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, tPit);
+        const mP = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, tPit, pitConfig);
         if (mP.pitBlend > 0.02) {
           const pitSplineY = py + 0.02;
           const outLat = mP.outerBarrierLat - 0.35;
@@ -6593,7 +6638,8 @@ export function buildTrackTerrainMesh(
       options?.sampleRunoffLeft,
       options?.sampleRunoffRight,
       hint,
-      pitFlatY
+      pitFlatY,
+      pitConfig
     );
     const triRadius = Math.sqrt(
       Math.max(
@@ -6627,7 +6673,8 @@ export function buildTrackTerrainMesh(
         options?.sampleRunoffLeft,
         options?.sampleRunoffRight,
         cc.closestIdx,
-        pitFlatY
+        pitFlatY,
+        pitConfig
       );
       if (c.edgeClearance > 0.0) continue;
       clampTriSample(v0, v1, v2, w0, w1, w2, c.asphaltY - 0.16);

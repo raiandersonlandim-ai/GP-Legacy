@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   CarState,
+  GraphicsQuality,
   PodiumCeremonyPhase,
   RaceWeatherForecast,
 } from '../types/game';
@@ -42,6 +43,8 @@ function resolveCarTeamLivery(physics: PhysicsEngine, car: CarState): TeamLivery
 import {
   PIT_CORRIDOR_T,
   TrackData,
+  getPitCorridorConfig,
+  samplePitSurfaceY,
   sampleTrackFrame,
   sampleTrackFrameInto,
 } from './trackBuilder';
@@ -476,6 +479,7 @@ function buildRiggedCrewPerson(opts: {
   animState?: CharacterAnimState;
   randomInitialYaw?: boolean;
   isBackgroundStatic?: boolean;
+  isHeroPilot?: boolean;
   seed?: number;
   teamLivery?: TeamLiveryDef;
 }): {
@@ -1294,8 +1298,10 @@ function buildChampionshipTrophy(
   const colorHex = tier === 'gold' ? '#fbbf24' : tier === 'silver' ? '#e2e8f0' : '#d97706';
   const metalMat = new THREE.MeshStandardMaterial({
     color: colorHex,
-    metalness: 0.88,
-    roughness: tier === 'gold' ? 0.16 : 0.22,
+    metalness: 0.92,
+    roughness: tier === 'gold' ? 0.12 : 0.18,
+    emissive: colorHex,
+    emissiveIntensity: tier === 'gold' ? 0.16 : 0.08,
   });
   const baseMat = new THREE.MeshStandardMaterial({
     color: '#0f172a',
@@ -2507,6 +2513,8 @@ export class PitGarageTestStage3D {
   private phase: PitGarageTestPhase = 'garage_prep';
   private prepElapsed = 0;
   private exitConfirmed = false;
+  private pitBoxT = 0.955;
+  private mergeEndT = 0.995;
   private pitWorldPos = new THREE.Vector3();
   private pitTangent = new THREE.Vector3(0, 0, 1);
   private pitRight = new THREE.Vector3(1, 0, 0);
@@ -2546,15 +2554,23 @@ export class PitGarageTestStage3D {
       throw new Error('PitGarageTestStage3D prerequisites missing');
     }
 
+    const pitConfig = trackData.pitCorridor ?? getPitCorridorConfig(trackData.theme.id);
+    this.pitBoxT = trackData.pitBoxT ?? pitConfig.pitBoxT;
+    const divEnd = pitConfig.dividerEnd;
+    this.mergeEndT = Math.min(0.996, pitConfig.exitOpenEnd + 0.001);
+
     const pFrame = trackData.pitBoxFrame;
     this.pitTangent.copy(pFrame.tangent).normalize();
-    this.pitRight.copy(pFrame.right).normalize();
-    this.pitUp.copy(pFrame.normal).normalize();
+    const horizFwd = this.pitTangent.clone().setY(0);
+    if (horizFwd.lengthSq() < 1e-6) horizFwd.set(0, 0, 1);
+    else horizFwd.normalize();
+    this.pitRight.set(-horizFwd.z, 0, horizFwd.x).normalize();
+    this.pitUp.crossVectors(this.pitRight, this.pitTangent).normalize();
 
     this.pitWorldPos
       .copy(pFrame.point)
-      .addScaledVector(this.pitRight, trackData.pitLaneOffset);
-    this.pitWorldPos.y += 0.04;
+      .addScaledVector(pFrame.right, trackData.pitLaneOffset);
+    this.pitWorldPos.y = samplePitSurfaceY(trackData, this.pitBoxT, trackData.pitLaneOffset, 0.02);
 
     // Temporarily hide the static track pit crew so our animated garage crew occupies the box cleanly
     this.trackPitCrewGroup = trackData.pitCrewRig.group;
@@ -2564,12 +2580,12 @@ export class PitGarageTestStage3D {
     this.pitCrewRig = buildPitCrewRig(options?.maxAnimatedCrew ?? 12, activeLivery);
     this.pitCrewRig.group.position.set(
       this.pitWorldPos.x,
-      this.pitWorldPos.y - 0.04,
+      this.pitWorldPos.y - 0.02,
       this.pitWorldPos.z
     );
     this.pitCrewRig.group.quaternion.setFromUnitVectors(
       new THREE.Vector3(0, 0, 1),
-      this.pitTangent
+      horizFwd
     );
     const jackIdx = this.pitCrewRig.crewBaseTransforms?.findIndex((c) => c.prop === 'jack_crew') ?? 4;
     const jackCrew = this.pitCrewRig.mechanics[jackIdx >= 0 ? jackIdx : 4];
@@ -2591,39 +2607,34 @@ export class PitGarageTestStage3D {
     playerCar.pitPhase = 'servicing';
     playerCar.engineRunning = true;
     playerCar.steeringUnlocked = false;
-    playerCar.currentSplineT = 0.955;
-    playerCar.lastSplineT = 0.955;
+    playerCar.currentSplineT = this.pitBoxT;
+    playerCar.lastSplineT = this.pitBoxT;
     playerCar.position = {
       x: this.pitWorldPos.x,
       y: this.pitWorldPos.y,
       z: this.pitWorldPos.z,
     };
 
-    // Build smooth pit-lane exit spline along the inner pit apron straight merging onto main track at t = 0.995
+    // Build smooth pit-lane exit spline along the inner pit apron straight merging onto main track at this.mergeEndT
     const exitPts: THREE.Vector3[] = [this.pitWorldPos.clone()];
-    const divEnd = PIT_CORRIDOR_T.dividerEnd;
-    const mergeEndT = 0.995;
-
-    for (let t = 0.961; t <= mergeEndT + 0.0005; t += 0.004) {
-      const clampedT = Math.min(mergeEndT, t);
+    for (let t = this.pitBoxT + 0.005; t <= this.mergeEndT + 0.0005; t += 0.004) {
+      const clampedT = Math.min(this.mergeEndT, t);
       const frame = sampleTrackFrame(trackData, clampedT);
       let lat = trackData.pitLaneOffset;
       if (clampedT > divEnd) {
-        const u = THREE.MathUtils.clamp((clampedT - divEnd) / (mergeEndT - divEnd), 0, 1);
+        const u = THREE.MathUtils.clamp((clampedT - divEnd) / Math.max(0.005, this.mergeEndT - divEnd), 0, 1);
         const smoothU = u * u * (3 - 2 * u);
         lat = THREE.MathUtils.lerp(trackData.pitLaneOffset, 0, smoothU);
       }
-      const pt = frame.point
-        .clone()
-        .addScaledVector(frame.right, lat)
-        .addScaledVector(frame.normal, 0.04);
+      const pt = frame.point.clone().addScaledVector(frame.right, lat);
+      pt.y = samplePitSurfaceY(trackData, clampedT, lat, 0.02);
       if (exitPts[exitPts.length - 1].distanceTo(pt) > 1.2) {
         exitPts.push(pt);
       }
     }
 
-    const finalFrame = sampleTrackFrame(trackData, mergeEndT);
-    const finalPt = finalFrame.point.clone().addScaledVector(finalFrame.normal, 0.04);
+    const finalFrame = sampleTrackFrame(trackData, this.mergeEndT);
+    const finalPt = finalFrame.point.clone().addScaledVector(finalFrame.normal, 0.02);
     if (exitPts[exitPts.length - 1].distanceTo(finalPt) > 0.5) {
       exitPts.push(finalPt);
     }
@@ -2828,7 +2839,7 @@ export class PitGarageTestStage3D {
       this.orientCar(pComp.root, tan, this._up);
 
       pCar.position = { x: pos.x, y: pos.y, z: pos.z };
-      pCar.currentSplineT = THREE.MathUtils.lerp(0.955, 0.995, u);
+      pCar.currentSplineT = THREE.MathUtils.lerp(this.pitBoxT, this.mergeEndT, u);
       pCar.lastSplineT = pCar.currentSplineT;
 
       const steerPreview = u > 0.48 && u < 0.92 ? -0.18 : 0;
@@ -2855,7 +2866,7 @@ export class PitGarageTestStage3D {
       camera.lookAt(this._camLook);
 
       if (u >= 0.996) {
-        pCar.currentSplineT = 0.995;
+        pCar.currentSplineT = this.mergeEndT;
         physics.resetPlayerToTrack();
         pCar.speed = RACE_START_CONFIG.pitSpeedLimitWorld;
         pCar.gear = 2;
@@ -5076,5 +5087,1801 @@ export class PodiumCeremony3D {
     this.awardGroups = [];
     this.champagneBottles = [];
     this.wavingFlags = [];
+  }
+}
+
+// ============================================================
+// END-OF-SEASON 3D CINEMATIC ("MINHA CARREIRA")
+// ============================================================
+
+export type SeasonEndCinematicVariant = 'champion' | 'podium_runnerup' | 'garage_summary';
+
+export type SeasonEndCinematicAct =
+  | 'aerial'
+  | 'parc_ferme'
+  | 'driver_walk'
+  | 'trophy_lift'
+  | 'team_finale'
+  | 'runnerup_podium'
+  | 'garage_reflection';
+
+export interface SeasonEndCinematicOptions {
+  playerChampRank: number;
+  seasonYear: number;
+  seasonNumber: number;
+  tierLabel: string;
+  driverName: string;
+  teamName: string;
+  sponsorName?: string;
+  qualityKey: GraphicsQuality;
+  isMobile: boolean;
+}
+
+export interface SeasonEndCinematicProgress {
+  variant: SeasonEndCinematicVariant;
+  act: SeasonEndCinematicAct;
+  elapsed: number;
+  duration: number;
+  fadeAlpha: number;
+  showTitleCard: boolean;
+  finished: boolean;
+}
+
+export function resolveSeasonParticleBudget(
+  qualityKey: GraphicsQuality,
+  isMobile: boolean
+): number {
+  if (isMobile || qualityKey === 'very_low' || qualityKey === 'low') {
+    return 30;
+  }
+  if (qualityKey === 'medium') {
+    return 60;
+  }
+  if (qualityKey === 'high') {
+    return 150;
+  }
+  return 300;
+}
+
+interface SeasonConfettiParticle {
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  rot: THREE.Euler;
+  spin: THREE.Vector3;
+  life: number;
+  maxLife: number;
+}
+
+interface SeasonFireworkParticle {
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  life: number;
+  maxLife: number;
+}
+
+interface SeasonCrewMember {
+  rig: {
+    root: THREE.Group;
+    armL: THREE.Group;
+    armR: THREE.Group;
+    head: THREE.Group;
+    torso: THREE.Group;
+    legL?: THREE.Group;
+    legR?: THREE.Group;
+  };
+  basePos: THREE.Vector3;
+  gatherPos: THREE.Vector3;
+  baseYaw: number;
+  gatherYaw: number;
+  mode: 'cheer' | 'wave' | 'work';
+  phase: number;
+}
+
+interface SeasonJointCache {
+  torso: THREE.Object3D;
+  head: THREE.Object3D;
+  armL: THREE.Object3D;
+  armR: THREE.Object3D;
+  elbowL: THREE.Object3D | null;
+  elbowR: THREE.Object3D | null;
+  legL: THREE.Object3D | null;
+  legR: THREE.Object3D | null;
+  kneeL: THREE.Object3D | null;
+  kneeR: THREE.Object3D | null;
+  ankleL: THREE.Object3D | null;
+  ankleR: THREE.Object3D | null;
+}
+
+function createSeasonBannerTex(
+  title: string,
+  subtitle: string,
+  primaryColor: string,
+  accentColor: string
+): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 1024;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#070b14';
+  ctx.fillRect(0, 0, 1024, 256);
+  ctx.fillStyle = primaryColor;
+  ctx.fillRect(0, 0, 1024, 22);
+  ctx.fillRect(0, 234, 1024, 22);
+  ctx.strokeStyle = accentColor;
+  ctx.lineWidth = 6;
+  ctx.strokeRect(10, 28, 1004, 200);
+  ctx.fillStyle = '#f8fafc';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '900 54px sans-serif';
+  ctx.fillText(title.toUpperCase().slice(0, 32), 512, 102);
+  ctx.fillStyle = accentColor;
+  ctx.font = '700 30px monospace';
+  ctx.fillText(subtitle.toUpperCase().slice(0, 44), 512, 174);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+export class SeasonEndCinematic3D {
+  public readonly group = new THREE.Group();
+  public readonly variant: SeasonEndCinematicVariant;
+  public readonly duration: number;
+  private scene: THREE.Scene;
+  private options: SeasonEndCinematicOptions;
+  private elapsed = 0;
+
+  private readonly TERRACE_Y = 1.68;
+  private readonly MAX_ANIMATED_CHARACTERS: number;
+
+  // Stage anchor transform in world space
+  private stageOrigin = new THREE.Vector3();
+  private stageForward = new THREE.Vector3(0, 0, 1);
+  private stageRight = new THREE.Vector3(1, 0, 0);
+  private stageUp = new THREE.Vector3(0, 1, 0);
+
+  // Saved original cars for clean restore
+  private savedCarsState: {
+    pos: THREE.Vector3;
+    quat: THREE.Quaternion;
+    visible: boolean;
+    pilotVisible: boolean;
+  }[] = [];
+
+  private playerDriverRig: WalkableCharacterRig | null = null;
+  private handSocketL: THREE.Group | null = null;
+  private handSocketR: THREE.Group | null = null;
+  private detachedHelmet: THREE.Group | null = null;
+  private helmetPedestalPos = new THREE.Vector3(-1.35, 0.24, -1.95);
+  private trophyGroup: THREE.Group | null = null;
+  private trophyTablePos = new THREE.Vector3(-2.35, 1.68 + 0.88, 3.65);
+  private trophyDelivered = false;
+  private presenterRig: SeasonCrewMember | null = null;
+  private crewMembers: SeasonCrewMember[] = [];
+  private crowdMembers: SeasonCrewMember[] = [];
+  private wavingFlags: WavingFlagItem[] = [];
+  private extraTextures: THREE.Texture[] = [];
+  private trophyGlowLight: THREE.PointLight | null = null;
+  private projectorLights: THREE.SpotLight[] = [];
+  private projectorBeams: THREE.Mesh[] = [];
+
+  // Pooled Confetti + Fireworks within strict profile particle budget
+  private confettiMesh: THREE.InstancedMesh | null = null;
+  private confettiParticles: SeasonConfettiParticle[] = [];
+  private fireworksMesh: THREE.InstancedMesh | null = null;
+  private fireworkParticles: SeasonFireworkParticle[] = [];
+  private fireworkNextBurstAt = 16.0;
+  private fireworkBurstIndex = 0;
+
+  // Car approach spline points along the main straight into Parc Fermé
+  private carApproachStartT = 0.002;
+  private carApproachEndT = 0.025;
+  private parcFermeLocalPos = new THREE.Vector3(0, 0.04, -2.55);
+  private podiumStepTargetPos = new THREE.Vector3(0, 1.68 + 0.92 + 0.03, 4.35);
+  private driverWalkStartPos = new THREE.Vector3(-0.92, 0.04, -2.35);
+  private driverStairBasePos = new THREE.Vector3(0, 0.04, 1.15);
+  private driverTerracePos = new THREE.Vector3(0, 1.68 + 0.02, 2.85);
+
+  // Scratch math helpers (zero per-frame allocations)
+  private _camPos = new THREE.Vector3();
+  private _camLook = new THREE.Vector3();
+  private _tmpPos = new THREE.Vector3();
+  private _tmpPosB = new THREE.Vector3();
+  private _tmpQuat = new THREE.Quaternion();
+  private _tmpQuatB = new THREE.Quaternion();
+  private _groupQuatInv = new THREE.Quaternion();
+  private _euler = new THREE.Euler();
+  private _dummy = new THREE.Object3D();
+  private _color = new THREE.Color();
+  private _trackPt = new THREE.Vector3();
+  private _trackTan = new THREE.Vector3();
+  private _trackRight = new THREE.Vector3();
+  private _trackNorm = new THREE.Vector3();
+  private _xAxis = new THREE.Vector3();
+  private _yAxis = new THREE.Vector3();
+  private _zAxis = new THREE.Vector3();
+  private _rotMat = new THREE.Matrix4();
+  private lastCarLocalZ = -26;
+
+  constructor(
+    scene: THREE.Scene,
+    physics: PhysicsEngine,
+    trackData: TrackData,
+    options: SeasonEndCinematicOptions
+  ) {
+    this.scene = scene;
+    this.options = options;
+    this.MAX_ANIMATED_CHARACTERS = options.isMobile ? 6 : 12;
+
+    if (options.playerChampRank === 1) {
+      this.variant = 'champion';
+      this.duration = 29.0;
+    } else if (options.playerChampRank <= 3) {
+      this.variant = 'podium_runnerup';
+      this.duration = 14.0;
+    } else {
+      this.variant = 'garage_summary';
+      this.duration = 10.5;
+    }
+
+    // Save all cars so Replay / Hub restores cleanly on dispose
+    this.savedCarsState = physics.carMeshComponents.map((comp) => ({
+      pos: comp.root.position.clone(),
+      quat: comp.root.quaternion.clone(),
+      visible: comp.root.visible,
+      pilotVisible: comp.pilotGroup.visible,
+    }));
+
+    // Keep only the player's real F1 car visible for the season finale
+    physics.carMeshComponents.forEach((comp, idx) => {
+      comp.root.visible = idx === 0;
+    });
+
+    const playerCar = physics.cars[0];
+    const playerComp = physics.carMeshComponents[0];
+    if (!playerCar || !playerComp) {
+      throw new Error('SeasonEndCinematic3D missing player car');
+    }
+
+    const playerSpec = physics.resolveDriverVisualSpec(playerCar);
+    const playerLivery = resolveCarTeamLivery(physics, playerCar);
+    const primaryColor = playerLivery.colors.primary || playerSpec.suitColor || '#dc2626';
+    const secondaryColor = playerLivery.colors.secondary || playerSpec.secondaryColor || '#facc15';
+    const accentColor = playerLivery.colors.accent || '#f8fafc';
+
+    if (this.variant === 'garage_summary') {
+      this.buildGarageStage(trackData, playerSpec, playerLivery, primaryColor, secondaryColor, accentColor, playerComp);
+    } else {
+      this.buildChampionshipPodiumStage(
+        physics,
+        trackData,
+        playerCar,
+        playerSpec,
+        playerLivery,
+        primaryColor,
+        secondaryColor,
+        accentColor,
+        playerComp
+      );
+    }
+
+    this.scene.add(this.group);
+  }
+
+  private createHandSocket(rig: WalkableCharacterRig, side: 'R' | 'L'): THREE.Group {
+    this.group.updateMatrixWorld(true);
+    const pivots = rig.root.userData?.glbModularPivots as PodiumModularPivots | undefined;
+    const armRef = side === 'R' ? rig.armR : rig.armL;
+    const elbowFallback = armRef.userData?.elbowPivot as THREE.Object3D | undefined;
+    const targetPivot =
+      side === 'R'
+        ? pivots?.forearmLPivot || elbowFallback || rig.armR
+        : pivots?.forearmRPivot || elbowFallback || rig.armL;
+
+    const anchorWorld = new THREE.Vector3();
+    const gloveCenterLocal = armRef.userData?.gloveCenterLocal as THREE.Vector3 | undefined;
+    if (gloveCenterLocal && targetPivot === elbowFallback) {
+      anchorWorld.copy(gloveCenterLocal);
+      targetPivot.localToWorld(anchorWorld);
+    } else {
+      if (targetPivot !== armRef) {
+        anchorWorld.set(side === 'R' ? 0.01 : -0.01, -0.26, 0.02);
+      } else {
+        anchorWorld.set(side === 'R' ? 0.03 : -0.03, -0.49, 0.05);
+      }
+      targetPivot.localToWorld(anchorWorld);
+    }
+
+    const socket = new THREE.Group();
+    socket.name = `season_hand_socket_${side}`;
+    socket.position.copy(anchorWorld);
+    socket.quaternion.copy(this.group.quaternion);
+    this.group.add(socket);
+    socket.updateMatrixWorld(true);
+    targetPivot.attach(socket);
+    return socket;
+  }
+
+  private buildGarageStage(
+    trackData: TrackData,
+    playerSpec: ReturnType<PhysicsEngine['resolveDriverVisualSpec']>,
+    playerLivery: TeamLiveryDef,
+    primaryColor: string,
+    secondaryColor: string,
+    accentColor: string,
+    playerComp: PhysicsEngine['carMeshComponents'][number]
+  ) {
+    if (trackData.pitBoxFrame && Math.abs(trackData.pitLaneOffset) > 0.1) {
+      this._trackPt.copy(trackData.pitBoxFrame.point).addScaledVector(trackData.pitBoxFrame.right, trackData.pitLaneOffset);
+      this._trackPt.y = samplePitSurfaceY(trackData, trackData.pitBoxT ?? 0.955, trackData.pitLaneOffset, 0.02);
+      this._trackTan.copy(trackData.pitBoxFrame.tangent).normalize();
+      this._trackNorm.copy(trackData.pitBoxFrame.normal).normalize();
+    } else {
+      sampleTrackFrameInto(trackData, 0.025, this._trackPt, this._trackTan, this._trackRight, this._trackNorm);
+    }
+
+    this.stageOrigin.copy(this._trackPt);
+    this.stageForward.copy(this._trackTan).normalize();
+    this._zAxis.copy(this.stageForward);
+    this._xAxis.crossVectors(this._trackNorm, this._zAxis).normalize();
+    this._yAxis.crossVectors(this._zAxis, this._xAxis).normalize();
+    this._rotMat.makeBasis(this._xAxis, this._yAxis, this._zAxis);
+    this.group.position.copy(this.stageOrigin);
+    this.group.quaternion.setFromRotationMatrix(this._rotMat);
+    this.group.updateMatrixWorld(true);
+
+    const floorMat = new THREE.MeshStandardMaterial({
+      color: '#0f172a',
+      roughness: 0.42,
+      metalness: 0.25,
+    });
+    const floor = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.06, 9.2), floorMat);
+    floor.position.set(0, -0.02, 0);
+    floor.receiveShadow = true;
+
+    const wallMat = new THREE.MeshStandardMaterial({
+      color: '#0b1120',
+      roughness: 0.52,
+      metalness: 0.28,
+    });
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(8.6, 3.2, 0.24), wallMat);
+    backWall.position.set(0, 1.58, -3.5);
+    const sideWall = new THREE.Mesh(new THREE.BoxGeometry(0.24, 3.2, 8.2), wallMat);
+    sideWall.position.set(4.1, 1.58, 0.4);
+
+    const subtitle = this.options.sponsorName
+      ? `${this.options.tierLabel} · PATROCÍNIO ${this.options.sponsorName}`
+      : `${this.options.tierLabel} · TEMPORADA ${this.options.seasonNumber}`;
+    const bannerTex = createSeasonBannerTex(this.options.teamName, subtitle, primaryColor, secondaryColor);
+    this.extraTextures.push(bannerTex);
+    const screen = new THREE.Mesh(
+      new THREE.PlaneGeometry(7.2, 1.8),
+      new THREE.MeshStandardMaterial({
+        map: bannerTex,
+        emissiveMap: bannerTex,
+        emissive: new THREE.Color('#ffffff'),
+        emissiveIntensity: 0.38,
+        roughness: 0.34,
+      })
+    );
+    screen.position.set(0, 1.75, -3.36);
+
+    const stripMat = new THREE.MeshStandardMaterial({
+      color: primaryColor,
+      emissive: primaryColor,
+      emissiveIntensity: 0.75,
+      roughness: 0.25,
+    });
+    const floorStripL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.03, 6.2), stripMat);
+    floorStripL.position.set(-2.3, 0.02, 0);
+    const floorStripR = floorStripL.clone();
+    floorStripR.position.x = 2.3;
+
+    const garageLight = new THREE.PointLight('#fef3c7', 3.4, 15, 1.4);
+    garageLight.position.set(0, 3.2, 0.8);
+    this.group.add(floor, backWall, sideWall, screen, floorStripL, floorStripR, garageLight);
+
+    // Park player car cleanly inside garage box
+    playerComp.pilotGroup.visible = false;
+    playerComp.root.position.set(0.35, 0.04, 0.0).applyQuaternion(this.group.quaternion).add(this.group.position);
+    playerComp.root.quaternion.copy(this.group.quaternion);
+    playerComp.root.rotateY(-0.14);
+
+    // Player standing helmet-off beside car in full team + sponsor racing suit
+    const rig = buildWalkingCharacter3D({
+      suitColor: playerSpec.suitColor,
+      secondaryColor: playerSpec.secondaryColor,
+      isSenna: playerSpec.isSenna,
+      helmetColor: playerSpec.helmetColor,
+      carNumber: playerSpec.carNumber,
+      customDriver: playerSpec.customDriver,
+      helmetOff: true,
+      hairColor: playerSpec.hairColor,
+      hairStyle: playerSpec.hairStyle,
+      skinTone: playerSpec.skinTone,
+      characterRole: 'driver',
+      animState: 'idle',
+      isHeroPilot: true,
+      teamLivery: playerLivery,
+      seed: 101,
+    });
+    rig.root.position.set(-1.15, 0.02, 0.55);
+    rig.root.rotation.y = 0.55;
+    this.group.add(rig.root);
+    this.playerDriverRig = rig;
+
+    // 2 Team Mechanics in team shirt colors/sponsors (total 3 animated <= 12)
+    const maxExtra = Math.min(2, this.MAX_ANIMATED_CHARACTERS - 1);
+    const mechPositions = [
+      { x: 2.15, z: -1.1, yaw: -0.78 },
+      { x: -2.05, z: -1.65, yaw: 0.65 },
+    ];
+    for (let i = 0; i < maxExtra; i++) {
+      const mp = mechPositions[i];
+      const mRig = buildRiggedCrewPerson({
+        suitColor: primaryColor,
+        accentColor: secondaryColor,
+        pantsColor: '#0f172a',
+        skinTone: i === 0 ? '#dfa378' : '#f1c4a3',
+        hairColor: i === 0 ? '#1c1410' : '#4b3621',
+        hairStyle: i === 0 ? 'buzz' : 'short',
+        outfitStyle: 'pit_vest',
+        hasHeadset: true,
+        hasCap: i === 0,
+        propType: i === 0 ? 'tablet' : 'wrench',
+        characterRole: 'mechanic',
+        animState: 'work',
+        teamLivery: playerLivery,
+        seed: 200 + i,
+      });
+      mRig.root.position.set(mp.x, 0.02, mp.z);
+      mRig.root.rotation.y = mp.yaw;
+      this.group.add(mRig.root);
+      this.crewMembers.push({
+        rig: mRig,
+        basePos: new THREE.Vector3(mp.x, 0.02, mp.z),
+        gatherPos: new THREE.Vector3(mp.x, 0.02, mp.z),
+        baseYaw: mp.yaw,
+        gatherYaw: mp.yaw,
+        mode: 'work',
+        phase: i * 1.4,
+      });
+    }
+    void accentColor;
+  }
+
+  private buildChampionshipPodiumStage(
+    physics: PhysicsEngine,
+    trackData: TrackData,
+    playerCar: CarState,
+    playerSpec: ReturnType<PhysicsEngine['resolveDriverVisualSpec']>,
+    playerLivery: TeamLiveryDef,
+    primaryColor: string,
+    secondaryColor: string,
+    accentColor: string,
+    playerComp: PhysicsEngine['carMeshComponents'][number]
+  ) {
+    const isChamp = this.variant === 'champion';
+    const isMobile = this.options.isMobile;
+    const rankNum = this.options.playerChampRank;
+    const trophyTier: 'gold' | 'silver' | 'bronze' =
+      rankNum === 1 ? 'gold' : rankNum === 2 ? 'silver' : 'bronze';
+    const tierAccent = trophyTier === 'gold' ? '#fbbf24' : trophyTier === 'silver' ? '#e2e8f0' : '#d97706';
+
+    // Anchor stage forward of Start/Finish gantry on straight so local -Z looks toward gantry!
+    sampleTrackFrameInto(
+      trackData,
+      0.026,
+      this._trackPt,
+      this._trackTan,
+      this._trackRight,
+      this._trackNorm
+    );
+    this.stageOrigin.copy(this._trackPt);
+    this.stageForward.copy(this._trackTan).normalize();
+    this.stageRight.copy(this._trackRight).normalize();
+    this.stageUp.copy(this._trackNorm).normalize();
+
+    this._zAxis.copy(this.stageForward);
+    this._xAxis.crossVectors(this.stageUp, this._zAxis).normalize();
+    this._yAxis.crossVectors(this._zAxis, this._xAxis).normalize();
+    this._rotMat.makeBasis(this._xAxis, this._yAxis, this._zAxis);
+
+    this.group.position.copy(this.stageOrigin);
+    this.group.quaternion.setFromRotationMatrix(this._rotMat);
+    this.group.updateMatrixWorld(true);
+
+    // Materials
+    const carbonMat = new THREE.MeshStandardMaterial({ color: '#0b1120', roughness: 0.7, metalness: 0.18 });
+    const darkMetalMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.36, metalness: 0.62 });
+    const brushedAluMat = new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.24, metalness: 0.85 });
+    const carpetMat = new THREE.MeshStandardMaterial({ color: '#7f1d1d', roughness: 0.88, metalness: 0.02 });
+    const accentLedMat = new THREE.MeshStandardMaterial({
+      color: tierAccent,
+      emissive: tierAccent,
+      emissiveIntensity: 0.85,
+      roughness: 0.24,
+    });
+
+    // Parc Fermé apron + red walkway carpet leading to front podium stairs
+    const groundApron = new THREE.Mesh(
+      new THREE.BoxGeometry(13.2, 0.06, 13.5),
+      new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.84, metalness: 0.08 })
+    );
+    groundApron.position.set(0, -0.02, 0.8);
+    groundApron.receiveShadow = true;
+    this.group.add(groundApron);
+
+    const redCarpet = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.025, 4.2), carpetMat);
+    redCarpet.position.set(0, 0.015, -0.4);
+    redCarpet.receiveShadow = true;
+    this.group.add(redCarpet);
+
+    // Podium Terrace Complex at local z = +4.6, facing -Z toward approaching car & gantry
+    const podiumGroup = new THREE.Group();
+    podiumGroup.position.set(0, 0, 4.6);
+    podiumGroup.rotation.y = Math.PI; // Faces -Z (toward car / Parc Fermé)
+    this.group.add(podiumGroup);
+
+    const undercroft = new THREE.Mesh(new THREE.BoxGeometry(9.0, 1.56, 3.4), carbonMat);
+    undercroft.position.set(0, 0.78, -0.2);
+    undercroft.castShadow = true;
+    undercroft.receiveShadow = true;
+    podiumGroup.add(undercroft);
+
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(9.4, 0.14, 4.1), darkMetalMat);
+    deck.position.set(0, this.TERRACE_Y - 0.08, -0.1);
+    deck.receiveShadow = true;
+    podiumGroup.add(deck);
+
+    const fasciaTex = createMonopostoFasciaTexture(trackData.theme.name);
+    this.extraTextures.push(fasciaTex);
+    const fascia = new THREE.Mesh(
+      new THREE.PlaneGeometry(9.2, 0.48),
+      new THREE.MeshStandardMaterial({
+        map: fasciaTex,
+        emissiveMap: fasciaTex,
+        emissive: new THREE.Color('#ffffff'),
+        emissiveIntensity: 0.36,
+        roughness: 0.32,
+      })
+    );
+    fascia.position.set(0, this.TERRACE_Y - 0.25, 1.96);
+    podiumGroup.add(fascia);
+
+    const bannerTitle = isChamp
+      ? `CAMPEÃO ${this.options.seasonYear}`
+      : `${rankNum}º LUGAR · ${this.options.tierLabel}`;
+    const bannerSub = this.options.sponsorName
+      ? `${this.options.teamName} · ${this.options.sponsorName}`
+      : this.options.teamName;
+    const backdropTex = createSeasonBannerTex(bannerTitle, bannerSub, primaryColor, tierAccent);
+    this.extraTextures.push(backdropTex);
+
+    const backdropFrame = new THREE.Mesh(new THREE.BoxGeometry(8.2, 2.0, 0.24), carbonMat);
+    backdropFrame.position.set(0, this.TERRACE_Y + 2.85, -1.75);
+    const backdropScreen = new THREE.Mesh(
+      new THREE.PlaneGeometry(7.9, 1.85),
+      new THREE.MeshStandardMaterial({
+        map: backdropTex,
+        emissiveMap: backdropTex,
+        emissive: new THREE.Color('#ffffff'),
+        emissiveIntensity: 0.42,
+        roughness: 0.3,
+      })
+    );
+    backdropScreen.position.set(0, this.TERRACE_Y + 2.85, -1.61);
+    podiumGroup.add(backdropFrame, backdropScreen);
+
+    // Overhead Canopy + Pylons
+    const canopyY = this.TERRACE_Y + 4.02;
+    [-4.15, 4.15].forEach((px) => {
+      const pylon = new THREE.Mesh(new THREE.BoxGeometry(0.22, 4.1, 0.32), brushedAluMat);
+      pylon.position.set(px, this.TERRACE_Y + 2.02, -1.65);
+      podiumGroup.add(pylon);
+    });
+    const canopyRoof = new THREE.Mesh(new THREE.BoxGeometry(9.0, 0.22, 3.6), carbonMat);
+    canopyRoof.position.set(0, canopyY, -0.1);
+    const canopyLed = new THREE.Mesh(new THREE.BoxGeometry(9.04, 0.07, 0.09), accentLedMat);
+    canopyLed.position.set(0, canopyY - 0.06, 1.72);
+    podiumGroup.add(canopyRoof, canopyLed);
+
+    // Front approach stairs rising cleanly from redCarpet (local podium +Z = 2.0..3.6)
+    const stairCount = 7;
+    for (let s = 0; s < stairCount; s++) {
+      const frac = (s + 1) / stairCount;
+      const stepY = frac * this.TERRACE_Y;
+      const stepZ = 3.55 - frac * 1.65;
+      const stepMesh = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.24, 0.3), darkMetalMat);
+      stepMesh.position.set(0, stepY - 0.12, stepZ);
+      const stepTrim = new THREE.Mesh(new THREE.BoxGeometry(2.32, 0.03, 0.04), accentLedMat);
+      stepTrim.position.set(0, stepY - 0.01, stepZ + 0.13);
+      podiumGroup.add(stepMesh, stepTrim);
+    }
+
+    // Center Champion/Runner-up Hero Plinth on Terrace
+    const plinthH = trophyTier === 'gold' ? 0.92 : trophyTier === 'silver' ? 0.62 : 0.48;
+    const plinthBlock = new THREE.Mesh(new THREE.BoxGeometry(1.68, plinthH, 1.42), darkMetalMat);
+    plinthBlock.position.set(0, this.TERRACE_Y + plinthH * 0.5, 0.22);
+    plinthBlock.castShadow = true;
+    plinthBlock.receiveShadow = true;
+    const plinthCap = new THREE.Mesh(
+      new THREE.BoxGeometry(1.76, 0.06, 1.5),
+      new THREE.MeshStandardMaterial({ color: tierAccent, metalness: 0.85, roughness: 0.2 })
+    );
+    plinthCap.position.set(0, this.TERRACE_Y + plinthH, 0.22);
+    const plinthNumTex = createPlinthNumberTex(String(rankNum), tierAccent, this.options.driverName, playerSpec.carNumber);
+    this.extraTextures.push(plinthNumTex);
+    const frontPlate = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.84, Math.min(0.76, plinthH * 0.85)),
+      new THREE.MeshStandardMaterial({
+        map: plinthNumTex,
+        emissiveMap: plinthNumTex,
+        emissive: new THREE.Color('#ffffff'),
+        emissiveIntensity: 0.22,
+        roughness: 0.34,
+      })
+    );
+    frontPlate.position.set(0, this.TERRACE_Y + plinthH * 0.48, 0.22 + 0.72);
+    podiumGroup.add(plinthBlock, plinthCap, frontPlate);
+
+    // Update target podium positions in stage-local coordinates (remember podiumGroup is at z=4.6 rotated PI)
+    this.podiumStepTargetPos.set(0, this.TERRACE_Y + plinthH + 0.03, 4.6 - 0.22);
+    this.driverTerracePos.set(0, this.TERRACE_Y + 0.02, 4.6 - 1.75);
+    this.driverStairBasePos.set(0, 0.04, 1.05);
+    this.trophyTablePos.set(-2.35, this.TERRACE_Y + 0.88, 4.6 - 0.65);
+
+    // Waving Flags (Driver country flag + Team flag)
+    const driverFlag = resolveDriverFlagInfo(
+      playerCar,
+      playerSpec.customDriver?.flagColors,
+      playerSpec.customDriver?.countryCode,
+      primaryColor,
+      secondaryColor
+    );
+    const flagConfigs: { x: number; colors: [string, string, string]; code: string; phase: number }[] = [
+      { x: 0, colors: driverFlag.flagColors, code: driverFlag.code, phase: 0 },
+      { x: -1.9, colors: [primaryColor, secondaryColor, accentColor], code: 'TM', phase: 1.3 },
+      { x: 1.9, colors: [primaryColor, secondaryColor, accentColor], code: 'TM', phase: 2.6 },
+    ];
+    flagConfigs.forEach((fc) => {
+      const fTex = createDriverFlagTexture(fc.colors, fc.code);
+      this.extraTextures.push(fTex);
+      const topY = this.TERRACE_Y + (fc.x === 0 ? 3.55 : 3.25);
+      const mast = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.022, 0.026, topY - this.TERRACE_Y + 0.15, 8),
+        brushedAluMat
+      );
+      mast.position.set(fc.x - 0.48, (this.TERRACE_Y + topY) * 0.5, -1.05);
+      const flagGeo = new THREE.PlaneGeometry(0.92, 0.58, 10, 4);
+      const posAttr = flagGeo.attributes.position;
+      const baseZ = new Float32Array(posAttr.count);
+      for (let i = 0; i < posAttr.count; i++) baseZ[i] = posAttr.getZ(i);
+      const flagMesh = new THREE.Mesh(
+        flagGeo,
+        new THREE.MeshStandardMaterial({ map: fTex, roughness: 0.62, side: THREE.DoubleSide })
+      );
+      flagMesh.position.set(fc.x, topY - 0.27, -1.05);
+      podiumGroup.add(mast, flagMesh);
+      this.wavingFlags.push({ geo: flagGeo, baseZ, phase: fc.phase });
+    });
+
+    // Awards Table + Custom 3D Gold / Silver / Bronze Trophy
+    const tableLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.12, 0.82, 10), darkMetalMat);
+    tableLeg.position.set(-2.35, this.TERRACE_Y + 0.41, 4.6 - 0.65);
+    const tableTop = new THREE.Mesh(
+      new THREE.BoxGeometry(0.95, 0.06, 0.65),
+      new THREE.MeshStandardMaterial({ color: '#1e3a8a', roughness: 0.68 })
+    );
+    tableTop.position.set(-2.35, this.TERRACE_Y + 0.84, 4.6 - 0.65);
+    this.group.add(tableLeg, tableTop);
+
+    const { trophyGroup } = buildChampionshipTrophy(trophyTier);
+    trophyGroup.scale.multiplyScalar(trophyTier === 'gold' ? 1.15 : 1.04);
+    trophyGroup.position.copy(this.trophyTablePos);
+    this.group.add(trophyGroup);
+    this.trophyGroup = trophyGroup;
+
+    // Podium Spotlight Projectors (3 on desktop, 1 on mobile)
+    this.trophyGlowLight = new THREE.PointLight(tierAccent, 2.6, 12, 1.4);
+    this.trophyGlowLight.position.set(0, this.TERRACE_Y + 3.4, 4.4);
+    this.group.add(this.trophyGlowLight);
+
+    const spotXs = isMobile ? [0] : [-3.2, 0, 3.2];
+    spotXs.forEach((sx, idx) => {
+      const spot = new THREE.SpotLight('#fffbeb', isMobile ? 4.2 : 3.4, 18, Math.PI * 0.24, 0.55, 1.1);
+      spot.castShadow = false;
+      spot.position.set(sx, this.TERRACE_Y + 3.9, 2.2);
+      spot.target.position.copy(this.podiumStepTargetPos);
+      this.group.add(spot, spot.target);
+      this.projectorLights.push(spot);
+
+      if (!isMobile) {
+        const beamGeo = new THREE.ConeGeometry(1.5, 4.4, 16, 1, true);
+        const beamMat = new THREE.MeshBasicMaterial({
+          color: idx === 1 ? '#fef08a' : '#e0f2fe',
+          transparent: true,
+          opacity: 0.08,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        });
+        const beam = new THREE.Mesh(beamGeo, beamMat);
+        beam.position.set(sx * 0.45, this.TERRACE_Y + 2.35, 3.25);
+        beam.lookAt(this.podiumStepTargetPos);
+        beam.rotateX(Math.PI * 0.5);
+        this.group.add(beam);
+        this.projectorBeams.push(beam);
+      }
+    });
+
+    // Helmet Stand next to Parc Fermé bay
+    const hStand = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.11, 0.14, 0.22, 12),
+      darkMetalMat
+    );
+    hStand.position.set(this.helmetPedestalPos.x, 0.11, this.helmetPedestalPos.z);
+    this.group.add(hStand);
+
+    // Build Driver Rig (preserving exact headGroup/armL/armR hierarchy)
+    let animCount = 0;
+    const driverRig = buildWalkingCharacter3D({
+      suitColor: playerSpec.suitColor,
+      secondaryColor: playerSpec.secondaryColor,
+      isSenna: playerSpec.isSenna,
+      helmetColor: playerSpec.helmetColor,
+      carNumber: playerSpec.carNumber,
+      customDriver: playerSpec.customDriver,
+      helmetOff: true,
+      hairColor: playerSpec.hairColor,
+      hairStyle: playerSpec.hairStyle,
+      skinTone: playerSpec.skinTone,
+      characterRole: 'driver',
+      animState: 'walk',
+      isHeroPilot: true,
+      teamLivery: playerLivery,
+      seed: 10,
+    });
+    driverRig.root.position.copy(
+      isChamp ? this.driverWalkStartPos : this.podiumStepTargetPos
+    );
+    driverRig.root.rotation.y = isChamp ? 0 : Math.PI;
+    driverRig.root.visible = !isChamp; // Enters visible at 10.0s in champion mode
+    this.group.add(driverRig.root);
+    this.playerDriverRig = driverRig;
+    animCount += 1;
+
+    this.handSocketR = this.createHandSocket(driverRig, 'R');
+    this.handSocketL = this.createHandSocket(driverRig, 'L');
+
+    // Standalone removable helmet prop for Act 3 ("tira o capacete")
+    if (isChamp) {
+      const hColor = playerSpec.customDriver?.helmet.baseColor || playerSpec.helmetColor || primaryColor;
+      const hVisor = playerSpec.customDriver?.helmet.accentColor1 || secondaryColor;
+      const hMat = new THREE.MeshStandardMaterial({ color: hColor, roughness: 0.2, metalness: 0.22 });
+      const builtHelm = buildDetailedHelmetAssembly({
+        shellMaterial: hMat,
+        chinColor: hColor,
+        visorColor: '#020617',
+        visorOpacity: 0.78,
+        visorBrowColor: hVisor,
+        scale: 0.82,
+        includeInteriorPads: false,
+        lodTier: 'medium',
+      });
+      builtHelm.helmetGroup.visible = false;
+      this.group.add(builtHelm.helmetGroup);
+      this.detachedHelmet = builtHelm.helmetGroup;
+    }
+
+    // Presenter on terrace (if under character budget)
+    if (animCount < this.MAX_ANIMATED_CHARACTERS) {
+      const presenter = buildRiggedCrewPerson({
+        suitColor: '#0f172a',
+        accentColor: tierAccent,
+        pantsColor: '#1e293b',
+        skinTone: '#d99b72',
+        hairColor: '#3a2618',
+        hairStyle: 'swept',
+        outfitStyle: 'team_jacket',
+        hasHeadset: false,
+        propType: 'none',
+        characterRole: 'teamPrincipal',
+        animState: 'idle',
+        teamLivery: playerLivery,
+        seed: 22,
+      });
+      const pPos = new THREE.Vector3(-1.85, this.TERRACE_Y + 0.02, 4.6 - 0.55);
+      presenter.root.position.copy(pPos);
+      presenter.root.rotation.y = Math.PI * 0.62;
+      this.group.add(presenter.root);
+      this.presenterRig = {
+        rig: presenter,
+        basePos: pPos.clone(),
+        gatherPos: pPos.clone(),
+        baseYaw: Math.PI * 0.62,
+        gatherYaw: Math.PI * 0.65,
+        mode: 'wave',
+        phase: 0.4,
+      };
+      animCount += 1;
+    }
+
+    // Team Mechanics (up to 4 in Champion / Runner-up, respecting MAX_ANIMATED_CHARACTERS)
+    const teamCrewConfigs = [
+      { bx: -2.2, bz: -4.2, gx: -2.15, gz: 1.95, by: 0.55, gy: 0.22, mode: 'cheer' as const },
+      { bx: 2.2, bz: -4.2, gx: 2.15, gz: 1.95, by: -0.55, gy: -0.22, mode: 'wave' as const },
+      { bx: -2.4, bz: -1.4, gx: -3.25, gz: 2.55, by: 1.05, gy: 0.42, mode: 'wave' as const },
+      { bx: 2.4, bz: -1.4, gx: 3.25, gz: 2.55, by: -1.05, gy: -0.42, mode: 'cheer' as const },
+    ];
+    for (let i = 0; i < teamCrewConfigs.length && animCount < this.MAX_ANIMATED_CHARACTERS; i++) {
+      const cfg = teamCrewConfigs[i];
+      const crewRig = buildRiggedCrewPerson({
+        suitColor: primaryColor,
+        accentColor: secondaryColor,
+        pantsColor: '#0f172a',
+        skinTone: i % 2 === 0 ? '#dfa378' : '#f1c4a3',
+        hairColor: i % 2 === 0 ? '#1c1410' : '#4b3621',
+        hairStyle: i === 0 ? 'buzz' : i === 1 ? 'short' : 'swept',
+        outfitStyle: 'pit_vest',
+        hasHeadset: true,
+        hasCap: i % 2 === 0,
+        propType: 'none',
+        characterRole: 'mechanic',
+        animState: cfg.mode,
+        teamLivery: playerLivery,
+        seed: 40 + i,
+      });
+      const initPos = isChamp
+        ? new THREE.Vector3(cfg.bx, 0.02, cfg.bz)
+        : new THREE.Vector3(cfg.gx, 0.02, cfg.gz);
+      crewRig.root.position.copy(initPos);
+      crewRig.root.rotation.y = isChamp ? cfg.by : cfg.gy;
+      this.group.add(crewRig.root);
+      this.crewMembers.push({
+        rig: crewRig,
+        basePos: new THREE.Vector3(cfg.bx, 0.02, cfg.bz),
+        gatherPos: new THREE.Vector3(cfg.gx, 0.02, cfg.gz),
+        baseYaw: cfg.by,
+        gatherYaw: cfg.gy,
+        mode: cfg.mode,
+        phase: i * 1.15,
+      });
+      animCount += 1;
+    }
+
+    // Animated Crowd Spectators along barriers (filling remaining budget up to 12 max / 6 mobile)
+    const crowdSlots = [
+      { x: -5.4, z: -6.5, yaw: 1.2 },
+      { x: 5.4, z: -6.5, yaw: -1.2 },
+      { x: -5.5, z: -1.5, yaw: 1.1 },
+      { x: 5.5, z: -1.5, yaw: -1.1 },
+      { x: -5.2, z: 2.2, yaw: 0.72 },
+      { x: 5.2, z: 2.2, yaw: -0.72 },
+    ];
+    for (let i = 0; i < crowdSlots.length && animCount < this.MAX_ANIMATED_CHARACTERS; i++) {
+      const cs = crowdSlots[i];
+      const specRig = buildRiggedCrewPerson({
+        suitColor: i % 3 === 0 ? primaryColor : i % 3 === 1 ? '#1e293b' : secondaryColor,
+        accentColor: accentColor,
+        pantsColor: '#0f172a',
+        skinTone: i % 2 === 0 ? '#e5b08a' : '#c6865c',
+        hairColor: i % 2 === 0 ? '#3a2618' : '#1c1410',
+        hairStyle: i % 2 === 0 ? 'short' : 'curly',
+        outfitStyle: 'team_jacket',
+        hasCap: i % 2 === 0,
+        propType: 'none',
+        characterRole: 'teamPrincipal',
+        animState: i % 2 === 0 ? 'cheer' : 'wave',
+        seed: 80 + i,
+      });
+      const cPos = new THREE.Vector3(cs.x, 0.02, cs.z);
+      specRig.root.position.copy(cPos);
+      specRig.root.rotation.y = cs.yaw;
+      this.group.add(specRig.root);
+      this.crowdMembers.push({
+        rig: specRig,
+        basePos: cPos.clone(),
+        gatherPos: cPos.clone(),
+        baseYaw: cs.yaw,
+        gatherYaw: cs.yaw,
+        mode: i % 2 === 0 ? 'cheer' : 'wave',
+        phase: i * 0.95,
+      });
+      animCount += 1;
+    }
+
+    // Pooled Confetti + Fireworks strictly capped at resolveSeasonParticleBudget
+    const totalBudget = resolveSeasonParticleBudget(this.options.qualityKey, isMobile);
+    const confettiBudget = Math.max(10, Math.round(totalBudget * 0.6));
+    const fireworkBudget = Math.max(8, totalBudget - confettiBudget);
+
+    const paletteHex = [primaryColor, secondaryColor, '#facc15', '#16a34a', '#38bdf8', '#f8fafc'];
+
+    const cGeo = new THREE.PlaneGeometry(0.14, 0.08);
+    const cMat = new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.94,
+    });
+    this.confettiMesh = new THREE.InstancedMesh(cGeo, cMat, confettiBudget);
+    this.confettiMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.confettiMesh.frustumCulled = false;
+    for (let i = 0; i < confettiBudget; i++) {
+      this._color.set(paletteHex[i % paletteHex.length]);
+      this.confettiMesh.setColorAt(i, this._color);
+      this.confettiParticles.push({
+        pos: new THREE.Vector3(0, -30, 0),
+        vel: new THREE.Vector3(),
+        rot: new THREE.Euler(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI),
+        spin: new THREE.Vector3((Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9),
+        life: 0,
+        maxLife: 1,
+      });
+      this._dummy.position.set(0, -30, 0);
+      this._dummy.scale.setScalar(0.001);
+      this._dummy.updateMatrix();
+      this.confettiMesh.setMatrixAt(i, this._dummy.matrix);
+    }
+    if (this.confettiMesh.instanceColor) this.confettiMesh.instanceColor.needsUpdate = true;
+    this.group.add(this.confettiMesh);
+
+    const fGeo = new THREE.SphereGeometry(0.11, 6, 5);
+    const fMat = new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.fireworksMesh = new THREE.InstancedMesh(fGeo, fMat, fireworkBudget);
+    this.fireworksMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.fireworksMesh.frustumCulled = false;
+    for (let i = 0; i < fireworkBudget; i++) {
+      this._color.set(paletteHex[(i * 2) % paletteHex.length]);
+      this.fireworksMesh.setColorAt(i, this._color);
+      this.fireworkParticles.push({
+        pos: new THREE.Vector3(0, -30, 0),
+        vel: new THREE.Vector3(),
+        life: 0,
+        maxLife: 1,
+      });
+      this._dummy.position.set(0, -30, 0);
+      this._dummy.scale.setScalar(0.001);
+      this._dummy.updateMatrix();
+      this.fireworksMesh.setMatrixAt(i, this._dummy.matrix);
+    }
+    if (this.fireworksMesh.instanceColor) this.fireworksMesh.instanceColor.needsUpdate = true;
+    this.group.add(this.fireworksMesh);
+
+    // Position car initially at track approach start
+    this.fireworkNextBurstAt = isChamp ? 16.2 : 4.2;
+    this.updateCarApproachPose(playerComp, isChamp ? 0 : 1, 0, 0.016);
+  }
+
+  private resolveRigJoints(
+    root: THREE.Group,
+    armL: THREE.Object3D,
+    armR: THREE.Object3D,
+    head: THREE.Object3D,
+    torso?: THREE.Object3D
+  ): SeasonJointCache {
+    const existing = root.userData?._seasonJoints as SeasonJointCache | undefined;
+    if (existing) return existing;
+    const glbPiv = root.userData?.glbModularPivots as PodiumModularPivots | undefined;
+    const proc = root.userData?.procArticulated as
+      | {
+          torso?: THREE.Object3D;
+          headGroup?: THREE.Object3D;
+          armL?: THREE.Object3D;
+          armR?: THREE.Object3D;
+          forearmL?: THREE.Object3D;
+          forearmR?: THREE.Object3D;
+          legL?: THREE.Object3D;
+          legR?: THREE.Object3D;
+          kneeL?: THREE.Object3D;
+          kneeR?: THREE.Object3D;
+          ankleL?: THREE.Object3D;
+          ankleR?: THREE.Object3D;
+        }
+      | undefined;
+    const cached: SeasonJointCache = {
+      torso: glbPiv?.upperBodyPivot || proc?.torso || (root.userData?.torso as THREE.Object3D) || torso || root,
+      head: glbPiv?.headMountPivot || proc?.headGroup || head,
+      armL: proc?.armL || armL,
+      armR: proc?.armR || armR,
+      elbowL: glbPiv?.forearmRPivot || proc?.forearmL || (armL.userData?.elbowPivot as THREE.Object3D) || null,
+      elbowR: glbPiv?.forearmLPivot || proc?.forearmR || (armR.userData?.elbowPivot as THREE.Object3D) || null,
+      legL: proc?.legL || (root.userData?.legL as THREE.Object3D) || null,
+      legR: proc?.legR || (root.userData?.legR as THREE.Object3D) || null,
+      kneeL: glbPiv?.kneeRPivot || proc?.kneeL || null,
+      kneeR: glbPiv?.kneeLPivot || proc?.kneeR || null,
+      ankleL: proc?.ankleL || null,
+      ankleR: proc?.ankleR || null,
+    };
+    if (root.userData) root.userData._seasonJoints = cached;
+    return cached;
+  }
+
+  private dampRot(obj: THREE.Object3D | null | undefined, tx: number, ty: number, tz: number, dt: number, lambda = 10) {
+    if (!obj) return;
+    obj.rotation.x = THREE.MathUtils.damp(obj.rotation.x, tx, lambda, dt);
+    obj.rotation.y = THREE.MathUtils.damp(obj.rotation.y, ty, lambda, dt);
+    obj.rotation.z = THREE.MathUtils.damp(obj.rotation.z, tz, lambda, dt);
+  }
+
+  private updateCarApproachPose(
+    comp: PhysicsEngine['carMeshComponents'][number],
+    approachU: number,
+    speedWorld: number,
+    dt: number
+  ) {
+    const u = THREE.MathUtils.clamp(approachU, 0, 1);
+    const smoothU = u * u * (3 - 2 * u);
+    const localZ = THREE.MathUtils.lerp(-28.0, this.parcFermeLocalPos.z, smoothU);
+    const localX = THREE.MathUtils.lerp(0.15, this.parcFermeLocalPos.x, smoothU);
+    this.lastCarLocalZ = localZ;
+
+    this._tmpPos.set(localX, 0.04, localZ).applyQuaternion(this.group.quaternion).add(this.group.position);
+    comp.root.position.copy(this._tmpPos);
+    comp.root.quaternion.copy(this.group.quaternion);
+    if (u > 0.72) {
+      const parkTurn = ((u - 0.72) / 0.28) * 0.08;
+      comp.root.rotateY(parkTurn);
+    }
+
+    updateCarVisuals(comp, 0, speedWorld, speedWorld < 0.3, dt, {
+      rpm: speedWorld > 0.5 ? 4200 : 0,
+      driverMode: 'race',
+    });
+  }
+
+  private triggerFireworkBurst(cx: number, cy: number, cz: number, countPerBurst: number) {
+    let spawned = 0;
+    const baseHue = ((this.fireworkBurstIndex * 0.27) % 1);
+    this.fireworkBurstIndex += 1;
+    for (let i = 0; i < this.fireworkParticles.length && spawned < countPerBurst; i++) {
+      const fp = this.fireworkParticles[i];
+      if (fp.life > 0) continue;
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.acos(2 * Math.random() - 1);
+      const speed = 4.2 + Math.random() * 4.5;
+      fp.pos.set(cx, cy, cz);
+      fp.vel.set(
+        Math.sin(phi) * Math.cos(theta) * speed,
+        Math.cos(phi) * speed + 1.2,
+        Math.sin(phi) * Math.sin(theta) * speed
+      );
+      fp.maxLife = 1.1 + Math.random() * 0.55;
+      fp.life = fp.maxLife;
+      if (this.fireworksMesh) {
+        this._color.setHSL((baseHue + spawned * 0.025) % 1, 0.92, 0.64);
+        this.fireworksMesh.setColorAt(i, this._color);
+      }
+      spawned += 1;
+    }
+    if (this.fireworksMesh?.instanceColor) {
+      this.fireworksMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  private updateParticles(dt: number, confettiActive: boolean, fireworksActive: boolean) {
+    if (this.confettiMesh) {
+      if (confettiActive) {
+        for (let i = 0; i < this.confettiParticles.length; i++) {
+          const cp = this.confettiParticles[i];
+          if (cp.life <= 0) {
+            cp.pos.set(
+              (Math.random() - 0.5) * 8.4,
+              this.TERRACE_Y + 3.8 + Math.random() * 2.2,
+              3.4 + (Math.random() - 0.5) * 4.2
+            );
+            cp.vel.set((Math.random() - 0.5) * 1.4, -1.2 - Math.random() * 1.4, (Math.random() - 0.5) * 1.4);
+            cp.maxLife = 2.8 + Math.random() * 1.4;
+            cp.life = cp.maxLife;
+          }
+        }
+      }
+      for (let i = 0; i < this.confettiParticles.length; i++) {
+        const cp = this.confettiParticles[i];
+        if (cp.life > 0) {
+          cp.life -= dt;
+          cp.pos.x += (cp.vel.x + Math.sin(this.elapsed * 3.1 + i) * 0.45) * dt;
+          cp.pos.y += cp.vel.y * dt;
+          cp.pos.z += (cp.vel.z + Math.cos(this.elapsed * 2.7 + i) * 0.45) * dt;
+          cp.rot.x += cp.spin.x * dt;
+          cp.rot.y += cp.spin.y * dt;
+          cp.rot.z += cp.spin.z * dt;
+          if (cp.pos.y < 0.05) cp.life = 0;
+          const s = cp.life > 0 ? THREE.MathUtils.clamp(cp.life / 0.4, 0.25, 1.0) : 0.001;
+          this._dummy.position.copy(cp.pos);
+          this._dummy.rotation.copy(cp.rot);
+          this._dummy.scale.setScalar(s);
+        } else {
+          this._dummy.position.set(0, -30, 0);
+          this._dummy.scale.setScalar(0.001);
+        }
+        this._dummy.updateMatrix();
+        this.confettiMesh.setMatrixAt(i, this._dummy.matrix);
+      }
+      this.confettiMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    if (this.fireworksMesh) {
+      if (fireworksActive && this.elapsed >= this.fireworkNextBurstAt) {
+        const bx = (Math.random() - 0.5) * 11.0;
+        const by = 10.5 + Math.random() * 3.8;
+        const bz = 8.5 + Math.random() * 5.0;
+        const burstSize = Math.max(8, Math.floor(this.fireworkParticles.length * 0.45));
+        this.triggerFireworkBurst(bx, by, bz, burstSize);
+        this.fireworkNextBurstAt = this.elapsed + 1.05;
+      }
+
+      for (let i = 0; i < this.fireworkParticles.length; i++) {
+        const fp = this.fireworkParticles[i];
+        if (fp.life > 0) {
+          fp.life -= dt;
+          fp.vel.y -= 3.8 * dt;
+          fp.vel.multiplyScalar(0.985);
+          fp.pos.addScaledVector(fp.vel, dt);
+          const norm = Math.max(0, fp.life / fp.maxLife);
+          this._dummy.position.copy(fp.pos);
+          this._dummy.rotation.set(0, 0, 0);
+          this._dummy.scale.setScalar(Math.max(0.01, norm * 1.45));
+        } else {
+          this._dummy.position.set(0, -30, 0);
+          this._dummy.scale.setScalar(0.001);
+        }
+        this._dummy.updateMatrix();
+        this.fireworksMesh.setMatrixAt(i, this._dummy.matrix);
+      }
+      this.fireworksMesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  private animateCrewArray(list: SeasonCrewMember[], t: number, dt: number, gatherProgress: number) {
+    for (let i = 0; i < list.length; i++) {
+      const m = list[i];
+      const rig = m.rig;
+      const prevX = rig.root.position.x;
+      const prevZ = rig.root.position.z;
+      rig.root.position.lerpVectors(m.basePos, m.gatherPos, gatherProgress);
+      rig.root.rotation.y = THREE.MathUtils.damp(
+        rig.root.rotation.y,
+        THREE.MathUtils.lerp(m.baseYaw, m.gatherYaw, gatherProgress),
+        6,
+        dt
+      );
+      const speed = Math.hypot(rig.root.position.x - prevX, rig.root.position.z - prevZ) / Math.max(0.004, dt);
+      const isWalking = speed > 0.25;
+      const j = this.resolveRigJoints(rig.root, rig.armL, rig.armR, rig.head, rig.torso);
+
+      const phase = t * 5.2 + m.phase;
+      if (isWalking) {
+        const stride = Math.sin(t * 8.4 + m.phase) * 0.45;
+        this.dampRot(j.legL, stride, 0, 0, dt, 12);
+        this.dampRot(j.legR, -stride, 0, 0, dt, 12);
+        this.dampRot(j.kneeL, Math.max(0.06, -Math.cos(t * 8.4 + m.phase) * 0.5), 0, 0, dt, 12);
+        this.dampRot(j.kneeR, Math.max(0.06, Math.cos(t * 8.4 + m.phase) * 0.5), 0, 0, dt, 12);
+        this.dampRot(j.armL, -stride * 0.65, 0, -0.1, dt, 12);
+        this.dampRot(j.armR, stride * 0.65, 0, 0.1, dt, 12);
+        this.dampRot(j.torso, 0.06, -stride * 0.12, 0, dt, 10);
+      } else if (m.mode === 'cheer') {
+        const hop = Math.max(0, Math.sin(phase)) * 0.04;
+        rig.root.position.y = m.basePos.y + hop;
+        this.dampRot(j.legL, -0.05, 0.04, 0, dt, 10);
+        this.dampRot(j.legR, 0.04, -0.04, 0, dt, 10);
+        this.dampRot(j.kneeL, 0.12, 0, 0, dt, 10);
+        this.dampRot(j.kneeR, 0.1, 0, 0, dt, 10);
+        this.dampRot(j.armL, -2.25 + Math.sin(phase) * 0.25, 0, -0.25, dt, 10);
+        this.dampRot(j.armR, -2.28 + Math.cos(phase) * 0.25, 0, 0.25, dt, 10);
+        this.dampRot(j.elbowL, -0.28, 0, 0, dt, 10);
+        this.dampRot(j.elbowR, -0.28, 0, 0, dt, 10);
+        this.dampRot(j.torso, -0.05, Math.sin(t * 1.9 + m.phase) * 0.08, 0, dt, 8);
+      } else if (m.mode === 'wave') {
+        const wv = Math.sin(t * 6.5 + m.phase) * 0.32;
+        this.dampRot(j.armR, -2.1, 0, 0.35 + wv, dt, 10);
+        this.dampRot(j.elbowR, -0.35 + Math.abs(wv) * 0.25, 0, 0, dt, 10);
+        this.dampRot(j.armL, -0.24, 0, -0.14, dt, 10);
+        this.dampRot(j.elbowL, -0.32, 0, 0, dt, 10);
+        this.dampRot(j.torso, 0.02, Math.sin(t * 1.6 + m.phase) * 0.1, 0, dt, 8);
+      } else {
+        // work / calm inspection
+        const breathe = Math.sin(t * 2.1 + m.phase) * 0.03;
+        this.dampRot(j.armL, -0.25 + breathe, 0.12, -0.1, dt, 8);
+        this.dampRot(j.armR, -0.35 - breathe, -0.12, 0.1, dt, 8);
+        this.dampRot(j.elbowL, -0.55, 0, 0, dt, 8);
+        this.dampRot(j.elbowR, -0.62, 0, 0, dt, 8);
+        this.dampRot(j.torso, 0.05 + breathe * 0.4, Math.sin(t * 0.9 + m.phase) * 0.06, 0, dt, 8);
+      }
+
+      animateHumanExpression(rig.head, t, m.phase, false);
+      if (rig.root.userData?.isGlbPilot) {
+        animateGlbPilotRig(rig.root, t, {
+          dt,
+          state: isWalking ? 'walk' : m.mode === 'work' ? 'work' : m.mode,
+          controlArms: false,
+          controlHead: false,
+          controlLegs: false,
+        });
+      }
+    }
+  }
+
+  public update(
+    dtRaw: number,
+    timeSec: number,
+    camera: THREE.PerspectiveCamera,
+    physics: PhysicsEngine
+  ): SeasonEndCinematicProgress {
+    const dt = Number.isFinite(dtRaw) ? THREE.MathUtils.clamp(dtRaw, 0.001, 0.06) : 0.016;
+    this.elapsed = Math.min(this.duration, this.elapsed + dt);
+    const t = this.elapsed;
+
+    this.group.updateMatrixWorld(true);
+    this.group.getWorldQuaternion(this._groupQuatInv);
+    this._groupQuatInv.invert();
+
+    // Ripple flags
+    for (let f = 0; f < this.wavingFlags.length; f++) {
+      const fl = this.wavingFlags[f];
+      const posAttr = fl.geo.attributes.position;
+      for (let i = 0; i < posAttr.count; i++) {
+        const vx = posAttr.getX(i);
+        const vy = posAttr.getY(i);
+        const pinFactor = THREE.MathUtils.clamp((vx + 0.46) / 0.92, 0, 1);
+        const wave = Math.sin(timeSec * 4.2 + vx * 5.0 + vy * 2.0 + fl.phase) * 0.06 * pinFactor;
+        posAttr.setZ(i, fl.baseZ[i] + wave);
+      }
+      posAttr.needsUpdate = true;
+    }
+
+    const pComp = physics.carMeshComponents[0];
+
+    if (this.variant === 'garage_summary') {
+      if (this.playerDriverRig) {
+        const j = this.resolveRigJoints(
+          this.playerDriverRig.root,
+          this.playerDriverRig.armL,
+          this.playerDriverRig.armR,
+          this.playerDriverRig.headGroup
+        );
+        const breathe = Math.sin(t * 2.0) * 0.025;
+        this.dampRot(j.torso, 0.03 + breathe, Math.sin(t * 0.7) * 0.06, 0, dt, 6);
+        this.dampRot(j.armL, -0.14 + breathe, 0.06, -0.1, dt, 6);
+        this.dampRot(j.armR, -0.18 - breathe, -0.06, 0.1, dt, 6);
+        this.dampRot(j.elbowL, -0.34, 0, 0, dt, 6);
+        this.dampRot(j.elbowR, -0.38, 0, 0, dt, 6);
+        this.dampRot(j.head, 0.04, 0.25 + Math.sin(t * 0.65) * 0.22, 0, dt, 5);
+        animateHumanExpression(this.playerDriverRig.headGroup, timeSec, 0.2, false);
+        if (this.playerDriverRig.root.userData?.isGlbPilot) {
+          animateGlbPilotRig(this.playerDriverRig.root, timeSec, {
+            dt,
+            state: 'idle',
+            controlArms: false,
+            controlHead: false,
+            controlLegs: false,
+          });
+        }
+      }
+      this.animateCrewArray(this.crewMembers, timeSec, dt, 0);
+
+      const u = THREE.MathUtils.clamp(t / this.duration, 0, 1);
+      const localCamX = THREE.MathUtils.lerp(-2.9, -1.65, u);
+      const localCamY = THREE.MathUtils.lerp(1.55, 1.72, u);
+      const localCamZ = THREE.MathUtils.lerp(2.75, 3.35, u);
+      this._camPos.set(localCamX, localCamY, localCamZ).applyQuaternion(this.group.quaternion).add(this.group.position);
+      this._camLook.set(-0.55, 1.15, 0.3).applyQuaternion(this.group.quaternion).add(this.group.position);
+
+      camera.fov = 44;
+      camera.updateProjectionMatrix();
+      if (t <= dt * 1.5) camera.position.copy(this._camPos);
+      else camera.position.lerp(this._camPos, 1 - Math.exp(-4.5 * dt));
+      camera.lookAt(this._camLook);
+
+      const fadeOut = u > 0.88 ? THREE.MathUtils.clamp((u - 0.88) / 0.12, 0, 1) : 0;
+      const fadeIn = t < 0.45 ? 1 - t / 0.45 : 0;
+      return {
+        variant: 'garage_summary',
+        act: 'garage_reflection',
+        elapsed: t,
+        duration: this.duration,
+        fadeAlpha: Math.max(fadeIn, fadeOut),
+        showTitleCard: t >= 1.0,
+        finished: t >= this.duration - 0.02,
+      };
+    }
+
+    if (this.variant === 'podium_runnerup') {
+      if (pComp) this.updateCarApproachPose(pComp, 1, 0, dt);
+      const awardAt = 3.5;
+      const gotTrophy = t >= awardAt + 0.8;
+      if (gotTrophy) this.trophyDelivered = true;
+
+      if (this.playerDriverRig) {
+        const rig = this.playerDriverRig;
+        const j = this.resolveRigJoints(rig.root, rig.armL, rig.armR, rig.headGroup);
+        rig.root.position.copy(this.podiumStepTargetPos);
+        rig.root.rotation.y = Math.PI;
+        if (!gotTrophy) {
+          this.dampRot(j.torso, 0.08, 0.1, 0, dt, 8);
+          this.dampRot(j.armR, -1.0, 0.12, 0.1, dt, 8);
+          this.dampRot(j.elbowR, -0.52, 0, 0, dt, 8);
+          this.dampRot(j.armL, -0.25, 0, -0.12, dt, 8);
+          this.dampRot(j.head, 0.06, Math.sin(t * 1.5) * 0.2, 0, dt, 8);
+        } else {
+          // Hold trophy in right hand and wave left hand proudly
+          const wv = Math.sin(t * 5.2) * 0.24;
+          this.dampRot(j.torso, -0.04, Math.sin(t * 1.8) * 0.12, 0, dt, 8);
+          this.dampRot(j.armR, -1.65 + Math.sin(t * 3.2) * 0.1, 0.1, 0.18, dt, 9);
+          this.dampRot(j.elbowR, -0.68, 0, 0, dt, 9);
+          this.dampRot(j.armL, -2.15 + wv, 0, -0.28 - wv * 0.5, dt, 9);
+          this.dampRot(j.elbowL, -0.32, 0, 0, dt, 9);
+          this.dampRot(j.head, -0.08, Math.sin(t * 1.7) * 0.28, 0, dt, 8);
+        }
+        animateHumanExpression(rig.headGroup, timeSec, 0.3, false);
+        if (rig.root.userData?.isGlbPilot) {
+          animateGlbPilotRig(rig.root, timeSec, {
+            dt,
+            state: gotTrophy ? 'wave' : 'idle',
+            controlArms: false,
+            controlHead: false,
+            controlLegs: false,
+          });
+        }
+      }
+
+      if (this.trophyGroup && this.trophyDelivered && this.handSocketR) {
+        this.handSocketR.updateWorldMatrix(true, false);
+        this.handSocketR.getWorldPosition(this._tmpPos);
+        this.group.worldToLocal(this._tmpPos);
+        this.trophyGroup.position.copy(this._tmpPos);
+        this.handSocketR.getWorldQuaternion(this._tmpQuat);
+        this._tmpQuat.premultiply(this._groupQuatInv);
+        this._euler.set(1.85, 0, 0, 'XYZ');
+        this._tmpQuatB.setFromEuler(this._euler);
+        this._tmpQuat.multiply(this._tmpQuatB);
+        this.trophyGroup.quaternion.copy(this._tmpQuat);
+      }
+
+      if (this.presenterRig) {
+        this.animateCrewArray([this.presenterRig], timeSec, dt, 0);
+      }
+      this.animateCrewArray(this.crewMembers, timeSec, dt, 1);
+      this.animateCrewArray(this.crowdMembers, timeSec, dt, 0);
+      this.updateParticles(dt, t >= 4.2, t >= 4.2);
+
+      const u = THREE.MathUtils.clamp(t / this.duration, 0, 1);
+      if (t < 3.6) {
+        const p = t / 3.6;
+        this._camPos
+          .set(THREE.MathUtils.lerp(-4.8, -1.8, p), THREE.MathUtils.lerp(4.2, 2.7, p), THREE.MathUtils.lerp(-5.5, -0.8, p))
+          .applyQuaternion(this.group.quaternion)
+          .add(this.group.position);
+        this._camLook.copy(this.podiumStepTargetPos).add(new THREE.Vector3(0, 1.0, 0)).applyQuaternion(this.group.quaternion).add(this.group.position);
+      } else if (t < 9.5) {
+        const orbit = (t - 3.6) * 0.35;
+        this._camPos
+          .set(Math.sin(orbit) * 3.1, this.TERRACE_Y + 1.55, 4.6 - Math.cos(orbit) * 3.4)
+          .applyQuaternion(this.group.quaternion)
+          .add(this.group.position);
+        this._camLook.set(0, this.podiumStepTargetPos.y + 1.05, this.podiumStepTargetPos.z).applyQuaternion(this.group.quaternion).add(this.group.position);
+      } else {
+        const w = (t - 9.5) / (this.duration - 9.5);
+        this._camPos
+          .set(THREE.MathUtils.lerp(1.5, 4.2, w), THREE.MathUtils.lerp(3.2, 5.4, w), THREE.MathUtils.lerp(0.5, -3.5, w))
+          .applyQuaternion(this.group.quaternion)
+          .add(this.group.position);
+        this._camLook.set(0, this.TERRACE_Y + 1.4, 3.8).applyQuaternion(this.group.quaternion).add(this.group.position);
+      }
+
+      camera.fov = 45;
+      camera.updateProjectionMatrix();
+      if (t <= dt * 1.5) camera.position.copy(this._camPos);
+      else camera.position.lerp(this._camPos, 1 - Math.exp(-4.5 * dt));
+      camera.lookAt(this._camLook);
+
+      const fadeIn = t < 0.45 ? 1 - t / 0.45 : 0;
+      const fadeOut = t > this.duration - 1.2 ? THREE.MathUtils.clamp((t - (this.duration - 1.2)) / 1.2, 0, 1) : 0;
+      return {
+        variant: 'podium_runnerup',
+        act: 'runnerup_podium',
+        elapsed: t,
+        duration: this.duration,
+        fadeAlpha: Math.max(fadeIn, fadeOut),
+        showTitleCard: t >= 5.0 && t < this.duration - 0.6,
+        finished: t >= this.duration - 0.02,
+      };
+    }
+
+    // =====================================================
+    // CHAMPION (1º) 5-ACT CEREMONY SCRIPT (29.0s)
+    // Act 1 (0–5s): Aerial over track & start/finish gantry at dusk
+    // Act 2 (5–10s): Car enters Parc Fermé slowly, crew running & cheering
+    // Act 3 (10–16s): Driver exits car, takes off helmet, walks to podium
+    // Act 4 (16–23s): Top step, receives gold trophy, raises BOTH arms + hop, confetti & fireworks, contra-plongée
+    // Act 5 (23–29s): Team gathers, wide rising crane shot, CAMPEÃO [ANO], fade
+    // =====================================================
+    let act: SeasonEndCinematicAct = 'aerial';
+    if (t < 5.0) act = 'aerial';
+    else if (t < 10.0) act = 'parc_ferme';
+    else if (t < 16.0) act = 'driver_walk';
+    else if (t < 23.0) act = 'trophy_lift';
+    else act = 'team_finale';
+
+    // Car motion: enters slowly during 5–10s (and pre-positioned at gantry approach during 0–5s)
+    if (pComp) {
+      if (t < 5.0) {
+        this.updateCarApproachPose(pComp, 0.04 + (t / 5.0) * 0.14, 5.2, dt);
+        pComp.pilotGroup.visible = true;
+      } else if (t < 10.0) {
+        const u = (t - 5.0) / 5.0;
+        const speedW = (1 - THREE.MathUtils.smoothstep(u, 0.65, 1.0)) * 5.8;
+        this.updateCarApproachPose(pComp, 0.18 + u * 0.82, speedW, dt);
+        pComp.pilotGroup.visible = true;
+      } else {
+        this.updateCarApproachPose(pComp, 1.0, 0, dt);
+        pComp.pilotGroup.visible = false;
+      }
+    }
+
+    // Driver animation & helmet removal (10s+)
+    if (this.playerDriverRig) {
+      const rig = this.playerDriverRig;
+      if (t < 10.0) {
+        rig.root.visible = false;
+      } else {
+        rig.root.visible = true;
+        const j = this.resolveRigJoints(rig.root, rig.armL, rig.armR, rig.headGroup);
+
+        if (t < 11.7) {
+          // Driver steps out beside cockpit & takes off helmet
+          const removeP = THREE.MathUtils.clamp((t - 10.0) / 1.7, 0, 1);
+          rig.root.position.copy(this.driverWalkStartPos);
+          rig.root.rotation.y = THREE.MathUtils.damp(rig.root.rotation.y, 0.25, 8, dt);
+
+          const armLift = removeP < 0.38
+            ? THREE.MathUtils.lerp(-0.4, -2.05, removeP / 0.38)
+            : THREE.MathUtils.lerp(-2.05, -0.35, (removeP - 0.38) / 0.62);
+          this.dampRot(j.armR, armLift, 0.18, 0.22, dt, 14);
+          this.dampRot(j.elbowR, -0.85 + Math.sin(removeP * Math.PI) * -0.45, 0, 0, dt, 14);
+          this.dampRot(j.armL, -0.35, -0.1, -0.16, dt, 12);
+          this.dampRot(j.elbowL, -0.45, 0, 0, dt, 12);
+          this.dampRot(j.torso, 0.04, 0.12, 0, dt, 10);
+          this.dampRot(j.head, -0.06, Math.sin(removeP * Math.PI) * 0.15, 0, dt, 10);
+
+          if (this.detachedHelmet && this.handSocketR) {
+            this.detachedHelmet.visible = true;
+            if (removeP < 0.32) {
+              // Seated on head before lifting off
+              this.detachedHelmet.position.set(
+                this.driverWalkStartPos.x,
+                this.driverWalkStartPos.y + 1.58,
+                this.driverWalkStartPos.z
+              );
+              this.detachedHelmet.rotation.set(0, rig.root.rotation.y, 0);
+            } else if (removeP < 0.88) {
+              this.handSocketR.updateWorldMatrix(true, false);
+              this.handSocketR.getWorldPosition(this._tmpPos);
+              this.group.worldToLocal(this._tmpPos);
+              this.detachedHelmet.position.copy(this._tmpPos);
+              this.detachedHelmet.rotation.set(0.35, rig.root.rotation.y + 0.4, 0.2);
+            } else {
+              // Placed cleanly onto side helmet stand
+              this.detachedHelmet.position.lerpVectors(
+                this.detachedHelmet.position,
+                this.helmetPedestalPos,
+                THREE.MathUtils.clamp((removeP - 0.88) / 0.12, 0, 1)
+              );
+              this.detachedHelmet.rotation.set(0, 0.4, 0);
+            }
+          }
+        } else if (t < 16.0) {
+          // Driver walks smoothly along red carpet & climbs podium steps to P1
+          if (this.detachedHelmet) {
+            this.detachedHelmet.visible = true;
+            this.detachedHelmet.position.copy(this.helmetPedestalPos);
+            this.detachedHelmet.rotation.set(0, 0.4, 0);
+          }
+          const walkTotal = THREE.MathUtils.clamp((t - 11.7) / 4.0, 0, 1);
+          if (walkTotal < 0.45) {
+            const w = walkTotal / 0.45;
+            rig.root.position.lerpVectors(this.driverWalkStartPos, this.driverStairBasePos, w);
+          } else if (walkTotal < 0.78) {
+            const w = (walkTotal - 0.45) / 0.33;
+            rig.root.position.lerpVectors(this.driverStairBasePos, this.driverTerracePos, w);
+          } else {
+            const w = (walkTotal - 0.78) / 0.22;
+            rig.root.position.lerpVectors(this.driverTerracePos, this.podiumStepTargetPos, w);
+          }
+
+          if (walkTotal < 0.96) {
+            const walkPhase = t * 8.5;
+            const stride = Math.sin(walkPhase) * 0.52;
+            const lift = Math.cos(walkPhase);
+            rig.root.position.y += Math.abs(Math.sin(walkPhase)) * 0.032;
+            rig.root.rotation.y = THREE.MathUtils.damp(rig.root.rotation.y, 0.0, 10, dt);
+            this.dampRot(j.legL, stride, 0, 0, dt, 14);
+            this.dampRot(j.legR, -stride, 0, 0, dt, 14);
+            this.dampRot(j.kneeL, Math.max(0.08, -lift * 0.58), 0, 0, dt, 14);
+            this.dampRot(j.kneeR, Math.max(0.08, lift * 0.58), 0, 0, dt, 14);
+            this.dampRot(j.armL, -stride * 0.68 - 0.05, 0, -0.1, dt, 14);
+            this.dampRot(j.armR, stride * 0.68 - 0.05, 0, 0.1, dt, 14);
+            this.dampRot(j.elbowL, -0.38, 0, 0, dt, 14);
+            this.dampRot(j.elbowR, -0.38, 0, 0, dt, 14);
+            this.dampRot(j.torso, 0.08, -stride * 0.14, 0, dt, 12);
+            this.dampRot(j.head, -0.04, Math.sin(t * 2.0) * 0.12, 0, dt, 10);
+          } else {
+            // Turn to face crowd (-Z, yaw = PI) on P1 plinth
+            rig.root.position.copy(this.podiumStepTargetPos);
+            rig.root.rotation.y = THREE.MathUtils.damp(rig.root.rotation.y, Math.PI, 8, dt);
+            this.dampRot(j.legL, -0.04, 0.05, 0, dt, 10);
+            this.dampRot(j.legR, 0.04, -0.05, 0, dt, 10);
+            this.dampRot(j.kneeL, 0.08, 0, 0, dt, 10);
+            this.dampRot(j.kneeR, 0.05, 0, 0, dt, 10);
+            this.dampRot(j.armL, -0.22, 0, -0.12, dt, 10);
+            this.dampRot(j.armR, -0.22, 0, 0.12, dt, 10);
+            this.dampRot(j.head, -0.05, Math.sin(t * 2.2) * 0.18, 0, dt, 10);
+          }
+        } else if (t < 23.0) {
+          // Act 4: Receive gold trophy (16.0-17.2s) -> Double-Arm Hoist + Victory Hop (17.2-23.0s)
+          rig.root.rotation.y = THREE.MathUtils.damp(rig.root.rotation.y, Math.PI, 8, dt);
+          if (t < 17.15) {
+            rig.root.position.copy(this.podiumStepTargetPos);
+            this.dampRot(j.torso, 0.12, -0.14, 0, dt, 10);
+            this.dampRot(j.armR, -1.06, 0.18, 0.08, dt, 11);
+            this.dampRot(j.elbowR, -0.58, 0, 0, dt, 11);
+            this.dampRot(j.armL, -1.02, -0.18, -0.08, dt, 11);
+            this.dampRot(j.elbowL, -0.58, 0, 0, dt, 11);
+            this.dampRot(j.head, 0.1, -0.12, 0, dt, 10);
+            if (t >= 16.65) this.trophyDelivered = true;
+          } else {
+            this.trophyDelivered = true;
+            const hoistT = t - 17.15;
+            const cheer = Math.sin(hoistT * 5.2);
+            const hop = Math.max(0, cheer) * 0.075;
+            rig.root.position.x = this.podiumStepTargetPos.x;
+            rig.root.position.z = this.podiumStepTargetPos.z;
+            rig.root.position.y = THREE.MathUtils.damp(rig.root.position.y, this.podiumStepTargetPos.y + hop, 14, dt);
+
+            const kneeFlex = 0.22 * (1 - Math.max(0, cheer));
+            this.dampRot(j.legL, -kneeFlex * 0.45, 0.06, 0.02, dt, 12);
+            this.dampRot(j.legR, -kneeFlex * 0.45, -0.06, -0.02, dt, 12);
+            this.dampRot(j.kneeL, kneeFlex, 0, 0, dt, 12);
+            this.dampRot(j.kneeR, kneeFlex, 0, 0, dt, 12);
+
+            const hoistPump = Math.sin(hoistT * 4.4) * 0.11;
+            const crowdScan = Math.sin(hoistT * 1.4) * 0.24;
+            this.dampRot(j.torso, -0.1, crowdScan * 0.35, 0, dt, 10);
+            this.dampRot(j.armR, -2.48 + hoistPump, 0.16, 0.14, dt, 10);
+            this.dampRot(j.elbowR, -0.24, 0, 0, dt, 10);
+            this.dampRot(j.armL, -2.48 + hoistPump, -0.16, -0.14, dt, 10);
+            this.dampRot(j.elbowL, -0.24, 0, 0, dt, 10);
+            this.dampRot(j.head, -0.16, crowdScan * 0.65, 0, dt, 9);
+          }
+        } else {
+          // Act 5: Proudly hoisting trophy during wide finale crane shot
+          this.trophyDelivered = true;
+          const cheer = Math.sin(t * 4.2);
+          rig.root.position.x = this.podiumStepTargetPos.x;
+          rig.root.position.z = this.podiumStepTargetPos.z;
+          rig.root.position.y = THREE.MathUtils.damp(rig.root.position.y, this.podiumStepTargetPos.y + Math.max(0, cheer) * 0.045, 10, dt);
+          rig.root.rotation.y = THREE.MathUtils.damp(rig.root.rotation.y, Math.PI, 8, dt);
+          this.dampRot(j.torso, -0.08, Math.sin(t * 1.2) * 0.15, 0, dt, 8);
+          this.dampRot(j.armR, -2.42 + cheer * 0.1, 0.15, 0.14, dt, 8);
+          this.dampRot(j.elbowR, -0.26, 0, 0, dt, 8);
+          this.dampRot(j.armL, -2.42 + cheer * 0.1, -0.15, -0.14, dt, 8);
+          this.dampRot(j.elbowL, -0.26, 0, 0, dt, 8);
+          this.dampRot(j.head, -0.14, Math.sin(t * 1.5) * 0.2, 0, dt, 8);
+        }
+
+        animateHumanExpression(rig.headGroup, timeSec, 0.1, false);
+        if (rig.root.userData?.isGlbPilot) {
+          const st: CharacterAnimState =
+            t >= 11.7 && t < 15.8 ? 'walk' : t >= 17.15 ? 'cheer' : 'idle';
+          animateGlbPilotRig(rig.root, timeSec, {
+            dt,
+            state: st,
+            controlArms: false,
+            controlHead: false,
+            controlLegs: false,
+          });
+        }
+      }
+    }
+
+    // Center raised trophy cleanly between both raised hands when hoisted!
+    if (this.trophyGroup && this.trophyDelivered && this.handSocketR && this.handSocketL) {
+      this.handSocketR.updateWorldMatrix(true, false);
+      this.handSocketL.updateWorldMatrix(true, false);
+      this.handSocketR.getWorldPosition(this._tmpPos);
+      this.handSocketL.getWorldPosition(this._tmpPosB);
+      this._tmpPos.lerp(this._tmpPosB, 0.5);
+      this.group.worldToLocal(this._tmpPos);
+      this._tmpPos.y += 0.06;
+      this.trophyGroup.position.lerp(this._tmpPos, 1 - Math.exp(-16 * dt));
+      this.trophyGroup.rotation.set(0, Math.PI + Math.sin(t * 1.2) * 0.18, 0);
+    }
+
+    // Presenter animation (extends trophy during 16.0..16.8, then cheers)
+    if (this.presenterRig) {
+      const pRig = this.presenterRig.rig;
+      const pj = this.resolveRigJoints(pRig.root, pRig.armL, pRig.armR, pRig.head, pRig.torso);
+      if (t >= 15.8 && t < 17.2) {
+        pRig.root.position.x = THREE.MathUtils.damp(pRig.root.position.x, -1.05, 5, dt);
+        pRig.root.position.z = THREE.MathUtils.damp(pRig.root.position.z, 4.6 - 0.25, 5, dt);
+        this.dampRot(pj.armL, -1.05, 0.1, -0.1, dt, 10);
+        this.dampRot(pj.armR, -1.05, -0.1, 0.1, dt, 10);
+        this.dampRot(pj.elbowL, -0.45, 0, 0, dt, 10);
+        this.dampRot(pj.elbowR, -0.45, 0, 0, dt, 10);
+      } else {
+        pRig.root.position.x = THREE.MathUtils.damp(pRig.root.position.x, this.presenterRig.basePos.x, 4, dt);
+        pRig.root.position.z = THREE.MathUtils.damp(pRig.root.position.z, this.presenterRig.basePos.z, 4, dt);
+        this.animateCrewArray([this.presenterRig], timeSec, dt, t >= 17.2 ? 1 : 0);
+      }
+    }
+
+    // Team mechanics & crowd cheering (crew move smoothly alongside car in Act 2 & gather around podium in Act 5)
+    const crewGather =
+      t < 5.0 ? 0 : t < 10.0 ? THREE.MathUtils.smoothstep((t - 5.0) / 5.0, 0, 1) * 0.35 : t < 23.0 ? 0.35 + THREE.MathUtils.smoothstep((t - 10.0) / 8.0, 0, 1) * 0.35 : 1.0;
+    this.animateCrewArray(this.crewMembers, timeSec, dt, crewGather);
+    this.animateCrewArray(this.crowdMembers, timeSec, dt, 0);
+
+    // Confetti & Fireworks in Acts 4 & 5
+    this.updateParticles(dt, t >= 16.8, t >= 16.8);
+
+    // Spotlight flicker/pulse polish on trophy
+    if (this.trophyGlowLight) {
+      this.trophyGlowLight.intensity = t >= 16.5 ? 3.2 + Math.sin(t * 7.2) * 0.45 : 1.8;
+    }
+
+    // Camera Choreography across the 5 Champion Acts
+    let fov = 46;
+    if (t < 5.0) {
+      // Act 1: Aerial sweep at sunset over track straight, Start/Finish gantry & podium
+      const p = t / 5.0;
+      const smoothP = THREE.MathUtils.smoothstep(p, 0, 1);
+      this._camPos
+        .set(
+          THREE.MathUtils.lerp(7.5, -4.5, smoothP),
+          THREE.MathUtils.lerp(13.5, 6.2, smoothP),
+          THREE.MathUtils.lerp(-42.0, -18.0, smoothP)
+        )
+        .applyQuaternion(this.group.quaternion)
+        .add(this.group.position);
+      this._camLook
+        .set(0, THREE.MathUtils.lerp(1.8, 2.2, smoothP), THREE.MathUtils.lerp(-14.0, 2.5, smoothP))
+        .applyQuaternion(this.group.quaternion)
+        .add(this.group.position);
+      fov = 52;
+    } else if (t < 10.0) {
+      // Act 2: Car slowly enters Parc Fermé surrounded by running & cheering crew
+      const p = (t - 5.0) / 5.0;
+      const trackX = THREE.MathUtils.lerp(-3.4, 3.6, THREE.MathUtils.smoothstep(p, 0, 1));
+      this._camPos
+        .set(trackX, THREE.MathUtils.lerp(2.25, 1.85, p), this.lastCarLocalZ + 4.8 - p * 0.8)
+        .applyQuaternion(this.group.quaternion)
+        .add(this.group.position);
+      this._camLook
+        .set(0, 0.95, this.lastCarLocalZ)
+        .applyQuaternion(this.group.quaternion)
+        .add(this.group.position);
+      fov = 46;
+    } else if (t < 16.0) {
+      // Act 3: Driver exits, removes helmet, walks to podium (travelling -> close-up)
+      const dPos = this.playerDriverRig ? this.playerDriverRig.root.position : this.driverWalkStartPos;
+      if (t < 13.8) {
+        const p = (t - 10.0) / 3.8;
+        this._camPos
+          .set(THREE.MathUtils.lerp(-2.55, 2.1, p), dPos.y + 1.52, dPos.z + THREE.MathUtils.lerp(1.4, 2.2, p))
+          .applyQuaternion(this.group.quaternion)
+          .add(this.group.position);
+        this._camLook
+          .set(dPos.x, dPos.y + 1.38, dPos.z)
+          .applyQuaternion(this.group.quaternion)
+          .add(this.group.position);
+        fov = 42;
+      } else {
+        // Close-up framing helmetless driver stepping onto top podium plinth
+        const p = (t - 13.8) / 2.2;
+        this._camPos
+          .set(THREE.MathUtils.lerp(1.15, 0.45, p), dPos.y + 1.68, dPos.z - 1.95)
+          .applyQuaternion(this.group.quaternion)
+          .add(this.group.position);
+        this._camLook
+          .set(dPos.x, dPos.y + 1.56, dPos.z)
+          .applyQuaternion(this.group.quaternion)
+          .add(this.group.position);
+        fov = 36;
+      }
+    } else if (t < 23.0) {
+      // Act 4: Contra-plongée (low-angle hero orbit) circling champion raising the gold trophy
+      const p = (t - 16.0) / 7.0;
+      const orbitAng = -0.35 + p * Math.PI * 0.95;
+      const rad = 2.95;
+      this._camPos
+        .set(
+          Math.sin(orbitAng) * rad,
+          this.TERRACE_Y + 0.42, // Low angle looking up!
+          this.podiumStepTargetPos.z - Math.cos(orbitAng) * rad
+        )
+        .applyQuaternion(this.group.quaternion)
+        .add(this.group.position);
+      this._camLook
+        .set(this.podiumStepTargetPos.x, this.podiumStepTargetPos.y + 1.42, this.podiumStepTargetPos.z)
+        .applyQuaternion(this.group.quaternion)
+        .add(this.group.position);
+      fov = 44;
+    } else {
+      // Act 5: Team gathers around podium, wide crane shot rises & pulls back
+      const p = THREE.MathUtils.clamp((t - 23.0) / 6.0, 0, 1);
+      const smoothP = THREE.MathUtils.smoothstep(p, 0, 1);
+      this._camPos
+        .set(
+          THREE.MathUtils.lerp(1.8, 0.0, smoothP),
+          THREE.MathUtils.lerp(3.1, 7.6, smoothP),
+          THREE.MathUtils.lerp(0.4, -7.8, smoothP)
+        )
+        .applyQuaternion(this.group.quaternion)
+        .add(this.group.position);
+      this._camLook
+        .set(0, THREE.MathUtils.lerp(this.TERRACE_Y + 1.35, this.TERRACE_Y + 2.1, smoothP), 4.1)
+        .applyQuaternion(this.group.quaternion)
+        .add(this.group.position);
+      fov = THREE.MathUtils.lerp(48, 54, smoothP);
+    }
+
+    camera.fov = THREE.MathUtils.damp(camera.fov, fov, 5.5, dt);
+    camera.updateProjectionMatrix();
+    if (t <= dt * 1.5) {
+      camera.position.copy(this._camPos);
+    } else {
+      camera.position.lerp(this._camPos, 1 - Math.exp(-5.0 * dt));
+    }
+    camera.lookAt(this._camLook);
+
+    const fadeIn = t < 0.45 ? 1 - t / 0.45 : 0;
+    const fadeOut = t > 27.6 ? THREE.MathUtils.clamp((t - 27.6) / 1.4, 0, 1) : 0;
+    return {
+      variant: 'champion',
+      act,
+      elapsed: t,
+      duration: this.duration,
+      fadeAlpha: Math.max(fadeIn, fadeOut),
+      showTitleCard: t >= 23.0 && t < 28.6,
+      finished: t >= this.duration - 0.02,
+    };
+  }
+
+  public dispose(physics?: PhysicsEngine | null) {
+    if (physics) {
+      physics.carMeshComponents.forEach((comp, idx) => {
+        const saved = this.savedCarsState[idx];
+        if (saved) {
+          comp.root.position.copy(saved.pos);
+          comp.root.quaternion.copy(saved.quat);
+          comp.root.visible = saved.visible;
+          comp.pilotGroup.visible = saved.pilotVisible;
+        }
+      });
+    }
+    this.scene.remove(this.group);
+    disposeGroupDeep(this.group, this.extraTextures);
+    this.extraTextures = [];
+    this.crewMembers = [];
+    this.crowdMembers = [];
+    this.wavingFlags = [];
+    this.confettiParticles = [];
+    this.fireworkParticles = [];
+    this.projectorLights = [];
+    this.projectorBeams = [];
+    this.playerDriverRig = null;
+    this.presenterRig = null;
+    this.detachedHelmet = null;
+    this.trophyGroup = null;
+    this.confettiMesh = null;
+    this.fireworksMesh = null;
   }
 }

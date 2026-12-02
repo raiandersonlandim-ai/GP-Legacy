@@ -388,6 +388,7 @@ class RaceNarrator {
 
   private activeToken = 0;
   private isSpeakingAudio = false;
+  private isDispatchingAudio = false;
   private speechEndSafetyTimer: number | null = null;
 
   // Sequential queue & important audio scene gating (no overlapping lines)
@@ -407,6 +408,7 @@ class RaceNarrator {
   private serverTtsCooldownUntilMs = 0;
   private serverTtsUnavailableUntilMs = 0;
   private serverTtsSuccessCount = 0;
+  private lastTtsFailureReason: string | null = null;
   private activeTtsAbort: AbortController | null = null;
   private prewarmInFlight = new Set<string>();
 
@@ -473,7 +475,22 @@ class RaceNarrator {
   }
 
   public unlockAudio() {
-    this.ensureAudioContext();
+    const ctx = this.ensureAudioContext();
+    if (ctx && ctx.state === 'suspended') {
+      void ctx
+        .resume()
+        .then(() => {
+          if (
+            ctx.state === 'running' &&
+            this.speechQueue.length > 0 &&
+            !this.isSpeakingAudio &&
+            !this.isDispatchingAudio
+          ) {
+            this.scheduleQueueDrain(40);
+          }
+        })
+        .catch(() => {});
+    }
     void this.loadCustomAudioManifest();
   }
 
@@ -619,6 +636,7 @@ class RaceNarrator {
   public isChannelBusy(): boolean {
     return (
       this.isSpeakingAudio ||
+      this.isDispatchingAudio ||
       this.isTeamRadioBusy ||
       this.importantSceneActive ||
       performance.now() < this.importantAudioUntilMs
@@ -626,7 +644,7 @@ class RaceNarrator {
   }
 
   public isSpeakingActive(): boolean {
-    return this.isSpeakingAudio;
+    return this.isSpeakingAudio || this.isDispatchingAudio;
   }
 
   public subscribeCaption(cb: (caption: NarratorCaption | null) => void): () => void {
@@ -674,6 +692,7 @@ class RaceNarrator {
   private stopAudioOnly() {
     this.activeToken++;
     this.isSpeakingAudio = false;
+    this.isDispatchingAudio = false;
     this.clearSpeechSafetyTimer();
     if (this.activeTtsAbort) {
       try {
@@ -1014,6 +1033,7 @@ class RaceNarrator {
 
     const canRunNow =
       !this.isSpeakingAudio &&
+      !this.isDispatchingAudio &&
       !this.importantSceneActive &&
       now >= this.importantAudioUntilMs &&
       (!this.isTeamRadioBusy || item.role === 'radio') &&
@@ -1065,7 +1085,7 @@ class RaceNarrator {
     this.speechQueue = this.speechQueue.filter((q) => q.expiresAt > now);
     if (this.speechQueue.length === 0) return;
 
-    if (this.isSpeakingAudio) {
+    if (this.isSpeakingAudio || this.isDispatchingAudio) {
       return;
     }
     if (this.importantSceneActive) {
@@ -1589,12 +1609,16 @@ class RaceNarrator {
         rateLimited?: boolean;
         retryAfterSec?: number;
         unavailable?: boolean;
+        missingKey?: boolean;
+        detail?: string | null;
       };
       if (data?.unavailable) {
-        this.serverTtsUnavailableUntilMs = Date.now() + 5 * 60_000;
+        this.lastTtsFailureReason = data.detail || (data.missingKey ? 'API Key ausente' : 'Serviço indisponível');
+        this.serverTtsUnavailableUntilMs = Date.now() + (data.missingKey ? 5 * 60_000 : 12_000);
         return null;
       }
       if (data?.rateLimited) {
+        this.lastTtsFailureReason = data.detail || 'Limite de requisições atingido';
         if (!cacheOnly) {
           const waitSec = Math.max(5, Number(data.retryAfterSec) || 20);
           this.serverTtsCooldownUntilMs = Date.now() + waitSec * 1000;
@@ -1611,12 +1635,27 @@ class RaceNarrator {
       const decoded = await ctx.decodeAudioData(bytes.buffer.slice(0));
       this.storeDecodedBuffer(cacheKey, decoded);
       this.serverTtsSuccessCount++;
+      this.lastTtsFailureReason = null;
       return decoded;
-    } catch {
+    } catch (err) {
+      this.lastTtsFailureReason = err instanceof Error ? err.message : 'Falha na síntese';
       return null;
     } finally {
       this.prewarmInFlight.delete(cacheKey);
     }
+  }
+
+  private async tryPlayUnaryServerTts(cfg: {
+    text: string;
+    role: 'narrador' | 'radio' | 'piloto';
+    intensity: 'normal' | 'excited' | 'urgent';
+    token: number;
+    onStarted: () => void;
+  }): Promise<boolean> {
+    if (cfg.token !== this.activeToken || this.muted) return false;
+    const buf = await this.fetchServerTtsBuffer(cfg.text, cfg.role, cfg.intensity, false);
+    if (!buf || cfg.token !== this.activeToken || this.muted) return false;
+    return this.playAudioBuffer(buf, cfg.token, cfg.role, cfg.onStarted);
   }
 
   private async tryPlayServerTts(cfg: {
@@ -1647,13 +1686,25 @@ class RaceNarrator {
 
     const abortCtrl = new AbortController();
     this.activeTtsAbort = abortCtrl;
-    const timeoutId = window.setTimeout(() => {
+    let headerTimeoutId: number | null = window.setTimeout(() => {
       try {
         abortCtrl.abort();
       } catch {
         // ignore
       }
-    }, 8000);
+    }, 12_000);
+    let readIdleTimerId: number | null = null;
+    const resetReadIdleTimer = () => {
+      if (readIdleTimerId !== null) window.clearTimeout(readIdleTimerId);
+      readIdleTimerId = window.setTimeout(() => {
+        try {
+          abortCtrl.abort();
+        } catch {
+          // ignore
+        }
+      }, 12_000);
+    };
+    let blockFallbackForQuotaOrMissingKey = false;
 
     try {
       const res = await fetch('/api/tts/stream', {
@@ -1667,10 +1718,15 @@ class RaceNarrator {
         signal: abortCtrl.signal,
       });
 
+      if (headerTimeoutId !== null) {
+        window.clearTimeout(headerTimeoutId);
+        headerTimeoutId = null;
+      }
+
       if (cfg.token !== this.activeToken || this.muted) return false;
       if (!res.ok) {
-        this.serverTtsCooldownUntilMs = Date.now() + 20_000;
-        return false;
+        this.lastTtsFailureReason = `HTTP ${res.status}`;
+        return await this.tryPlayUnaryServerTts(cfg);
       }
 
       const ct = (res.headers.get('content-type') || '').toLowerCase();
@@ -1680,30 +1736,44 @@ class RaceNarrator {
           rateLimited?: boolean;
           retryAfterSec?: number;
           unavailable?: boolean;
+          missingKey?: boolean;
+          detail?: string | null;
         };
         if (data?.unavailable) {
-          this.serverTtsUnavailableUntilMs = Date.now() + 5 * 60_000;
+          this.lastTtsFailureReason = data.detail || (data.missingKey ? 'API Key ausente' : 'Serviço indisponível');
+          this.serverTtsUnavailableUntilMs = Date.now() + (data.missingKey ? 5 * 60_000 : 12_000);
+          blockFallbackForQuotaOrMissingKey = Boolean(data.missingKey);
         } else if (data?.rateLimited) {
+          this.lastTtsFailureReason = data.detail || 'Limite de requisições atingido';
           const waitSec = Math.max(5, Number(data.retryAfterSec) || 20);
           this.serverTtsCooldownUntilMs = Date.now() + waitSec * 1000;
+          blockFallbackForQuotaOrMissingKey = true;
         }
-        return false;
+        if (blockFallbackForQuotaOrMissingKey) return false;
+        return await this.tryPlayUnaryServerTts(cfg);
       }
 
       if (ct.includes('audio/wav') || ct.includes('audio/mpeg') || ct.includes('audio/ogg')) {
         const arrBuf = await res.arrayBuffer();
         if (cfg.token !== this.activeToken || this.muted) return false;
-        if (!arrBuf || arrBuf.byteLength < 64) return false;
+        if (!arrBuf || arrBuf.byteLength < 64) {
+          return await this.tryPlayUnaryServerTts(cfg);
+        }
         const decoded = await ctx.decodeAudioData(arrBuf.slice(0));
         this.storeDecodedBuffer(cacheKey, decoded);
         this.serverTtsSuccessCount++;
+        this.lastTtsFailureReason = null;
         return this.playAudioBuffer(decoded, cfg.token, cfg.role, cfg.onStarted);
       }
 
       // Progressive streaming PCM (24kHz mono 16-bit LE)
       if (ct.includes('audio/l16') && res.body) {
+        // Never await ctx.resume() indefinitely (on mobile/Chrome without active gesture it hangs forever)
         if (ctx.state === 'suspended') {
-          await ctx.resume().catch(() => {});
+          await Promise.race([
+            ctx.resume().catch(() => {}),
+            new Promise<void>((resolve) => window.setTimeout(resolve, 120)),
+          ]);
         }
         if (cfg.token !== this.activeToken || this.muted) return false;
 
@@ -1729,11 +1799,13 @@ class RaceNarrator {
           }, Math.max(900, ms));
         };
         refreshSafetyTimer(14000);
+        resetReadIdleTimer();
 
         try {
           while (true) {
             const { done, value } = await reader.read();
             if (done) break;
+            resetReadIdleTimer();
             if (cfg.token !== this.activeToken || this.muted) {
               void reader.cancel().catch(() => {});
               break;
@@ -1795,6 +1867,7 @@ class RaceNarrator {
             if (!started) {
               started = true;
               this.serverTtsSuccessCount++;
+              this.lastTtsFailureReason = null;
               cfg.onStarted();
             }
           }
@@ -1824,18 +1897,29 @@ class RaceNarrator {
           this.clearSpeechSafetyTimer();
           this.isSpeakingAudio = false;
         }
+        if (!started && cfg.token === this.activeToken && !this.muted) {
+          return await this.tryPlayUnaryServerTts(cfg);
+        }
         return started;
       }
 
-      return false;
-    } catch {
+      return await this.tryPlayUnaryServerTts(cfg);
+    } catch (err) {
       if (cfg.token === this.activeToken && this.activeSources.size === 0) {
         this.clearSpeechSafetyTimer();
         this.isSpeakingAudio = false;
       }
+      if (cfg.token === this.activeToken && !this.muted && !blockFallbackForQuotaOrMissingKey) {
+        const fallbackOk = await this.tryPlayUnaryServerTts(cfg);
+        if (fallbackOk) return true;
+      }
+      if (!this.lastTtsFailureReason && err instanceof Error) {
+        this.lastTtsFailureReason = err.message;
+      }
       return false;
     } finally {
-      window.clearTimeout(timeoutId);
+      if (headerTimeoutId !== null) window.clearTimeout(headerTimeoutId);
+      if (readIdleTimerId !== null) window.clearTimeout(readIdleTimerId);
       if (this.activeTtsAbort === abortCtrl) {
         this.activeTtsAbort = null;
       }
@@ -1856,7 +1940,7 @@ class RaceNarrator {
   }) {
     if (typeof window === 'undefined') return;
 
-    const isBusy = this.isSpeakingAudio;
+    const isBusy = this.isSpeakingAudio || this.isDispatchingAudio;
     if (!cfg.interrupt && isBusy) {
       return;
     }
@@ -1870,55 +1954,62 @@ class RaceNarrator {
     if (this.muted) return;
 
     const token = ++this.activeToken;
+    this.isDispatchingAudio = true;
 
-    // Tier 1: Recorded audio files in /public/audio/ (when present)
-    if (this.customAudioManifestLoadedAt === 0) {
-      await this.loadCustomAudioManifest();
-      if (token !== this.activeToken) return;
-    }
+    try {
+      // Tier 1: Recorded audio files in /public/audio/ (when present)
+      if (this.customAudioManifestLoadedAt === 0) {
+        await this.loadCustomAudioManifest();
+        if (token !== this.activeToken) return;
+      }
 
-    const candidates: string[] = [...(cfg.customAudioUrls ?? [])];
-    if (cfg.resolveCustomAudioUrls) {
-      for (const u of cfg.resolveCustomAudioUrls(this.customAudioManifest)) {
-        if (!candidates.includes(u)) {
-          candidates.push(u);
+      const candidates: string[] = [...(cfg.customAudioUrls ?? [])];
+      if (cfg.resolveCustomAudioUrls) {
+        for (const u of cfg.resolveCustomAudioUrls(this.customAudioManifest)) {
+          if (!candidates.includes(u)) {
+            candidates.push(u);
+          }
         }
       }
-    }
 
-    const manifestLower = new Set(this.customAudioManifest.map((f) => f.toLowerCase()));
-    for (const candidateUrl of candidates) {
-      if (
-        this.customAudioManifestLoadedAt > 0 &&
-        candidateUrl.startsWith('/audio/') &&
-        !manifestLower.has(candidateUrl.toLowerCase())
-      ) {
-        continue;
-      }
-      const customBuf = await this.fetchCustomAudioBuffer(candidateUrl);
-      if (token !== this.activeToken) return;
-      if (customBuf) {
-        if (this.playAudioBuffer(customBuf, token, cfg.role, cfg.onStarted)) {
-          return;
+      const manifestLower = new Set(this.customAudioManifest.map((f) => f.toLowerCase()));
+      for (const candidateUrl of candidates) {
+        if (
+          this.customAudioManifestLoadedAt > 0 &&
+          candidateUrl.startsWith('/audio/') &&
+          !manifestLower.has(candidateUrl.toLowerCase())
+        ) {
+          continue;
+        }
+        const customBuf = await this.fetchCustomAudioBuffer(candidateUrl);
+        if (token !== this.activeToken) return;
+        if (customBuf) {
+          if (this.playAudioBuffer(customBuf, token, cfg.role, cfg.onStarted)) {
+            return;
+          }
         }
       }
+
+      if (token !== this.activeToken || this.muted) return;
+
+      // Tier 2: Neural Voice PT-BR (/api/tts/stream with unary /api/tts WAV fallback + RAM cache)
+      cfg.onStarted();
+      const ttsPlayed = await this.tryPlayServerTts({
+        text: cfg.text,
+        role: cfg.role,
+        intensity: cfg.intensity,
+        token,
+        onStarted: cfg.onStarted,
+      });
+      if (ttsPlayed || token !== this.activeToken) return;
+
+      // Tier 3: Captions only cleanly if neural voice is unavailable/rate-limited
+      this.scheduleQueueDrain(Math.min(2400, Math.max(1200, Math.round(cfg.durationMs * 0.55))));
+    } finally {
+      if (token === this.activeToken) {
+        this.isDispatchingAudio = false;
+      }
     }
-
-    if (token !== this.activeToken || this.muted) return;
-
-    // Tier 2: Neural Voice PT-BR (/api/tts/stream with progressive PCM/WAV + RAM cache)
-    cfg.onStarted();
-    const ttsPlayed = await this.tryPlayServerTts({
-      text: cfg.text,
-      role: cfg.role,
-      intensity: cfg.intensity,
-      token,
-      onStarted: cfg.onStarted,
-    });
-    if (ttsPlayed || token !== this.activeToken) return;
-
-    // Tier 3: Captions only cleanly if neural voice is unavailable/rate-limited
-    this.scheduleQueueDrain(Math.min(2400, Math.max(1200, Math.round(cfg.durationMs * 0.55))));
   }
 
   public async testVoice(): Promise<NarratorTestResult> {
@@ -1937,6 +2028,7 @@ class RaceNarrator {
     this.stopAudioOnly();
 
     const token = ++this.activeToken;
+    this.isDispatchingAudio = true;
     const captionPayload: NarratorCaption = {
       id: this.captionCounter++,
       role: 'narrador',
@@ -1949,51 +2041,60 @@ class RaceNarrator {
       this.emitCaption(captionPayload, 4500);
     };
 
-    const sampleCandidates = resolveGenericNarrationAudioCandidates(
-      ['largada', 'abertura', 'vitoria'],
-      'narrador',
-      manifest
-    );
-    for (const url of sampleCandidates) {
-      const buf = await this.fetchCustomAudioBuffer(url);
-      if (buf && token === this.activeToken) {
-        const played = this.playAudioBuffer(buf, token, 'narrador', emitTestCaption);
-        if (played) {
-          return {
-            ok: true,
-            mode: 'recorded_audio',
-            voiceLabel: 'Áudio gravado',
-            message: `Reproduzindo áudio gravado (${url}).`,
-          };
+    try {
+      const sampleCandidates = resolveGenericNarrationAudioCandidates(
+        ['largada', 'abertura', 'vitoria'],
+        'narrador',
+        manifest
+      );
+      for (const url of sampleCandidates) {
+        const buf = await this.fetchCustomAudioBuffer(url);
+        if (buf && token === this.activeToken) {
+          const played = this.playAudioBuffer(buf, token, 'narrador', emitTestCaption);
+          if (played) {
+            return {
+              ok: true,
+              mode: 'recorded_audio',
+              voiceLabel: 'Áudio gravado',
+              message: `Reproduzindo áudio gravado (${url}).`,
+            };
+          }
         }
       }
-    }
 
-    this.serverTtsCooldownUntilMs = 0;
-    this.serverTtsUnavailableUntilMs = 0;
-    const playedTts = await this.tryPlayServerTts({
-      text: sampleText,
-      role: 'narrador',
-      intensity: 'excited',
-      token,
-      onStarted: emitTestCaption,
-    });
-    if (playedTts) {
+      this.serverTtsCooldownUntilMs = 0;
+      this.serverTtsUnavailableUntilMs = 0;
+      this.lastTtsFailureReason = null;
+      const playedTts = await this.tryPlayServerTts({
+        text: sampleText,
+        role: 'narrador',
+        intensity: 'excited',
+        token,
+        onStarted: emitTestCaption,
+      });
+      if (playedTts) {
+        return {
+          ok: true,
+          mode: 'gemini_tts',
+          voiceLabel: 'Voz Neural PT-BR',
+          message: 'Voz Neural em português reproduzida com sucesso!',
+        };
+      }
+
+      emitTestCaption();
       return {
         ok: true,
-        mode: 'gemini_tts',
-        voiceLabel: 'Voz Neural PT-BR',
-        message: 'Voz Neural em português reproduzida com sucesso!',
+        mode: 'captions_only',
+        voiceLabel: 'Somente legendas',
+        message: this.lastTtsFailureReason
+          ? `Voz Neural indisponível (${this.lastTtsFailureReason}). Apenas legendas exibidas.`
+          : 'Voz Neural indisponível no momento. Apenas legendas exibidas.',
       };
+    } finally {
+      if (token === this.activeToken) {
+        this.isDispatchingAudio = false;
+      }
     }
-
-    emitTestCaption();
-    return {
-      ok: true,
-      mode: 'captions_only',
-      voiceLabel: 'Somente legendas',
-      message: 'Voz Neural indisponível no momento. Apenas legendas exibidas.',
-    };
   }
 }
 

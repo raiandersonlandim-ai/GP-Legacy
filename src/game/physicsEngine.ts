@@ -38,8 +38,11 @@ import {
 import {
   TrackData,
   PIT_CORRIDOR_T,
+  PitCorridorConfig,
+  getPitCorridorConfig,
   getEffectiveTrackGrip,
   samplePitRibbonMetrics,
+  samplePitSurfaceY,
   sampleTrackFrame,
   sampleTrackFrameInto,
   sampleTargetSpeed,
@@ -1588,15 +1591,26 @@ export class PhysicsEngine {
     };
   }
 
+  private getPitConfig(): PitCorridorConfig {
+    return this.track.pitCorridor ?? getPitCorridorConfig(this.track.theme.id);
+  }
+
   private getPitMetrics(t: number) {
     const halfW = this.track.roadWidth * 0.5;
     const curbW = this.track.curbWidth ?? 1.7;
-    return samplePitRibbonMetrics(halfW, curbW, this.track.pitLaneOffset, t);
+    return samplePitRibbonMetrics(
+      halfW,
+      curbW,
+      this.track.pitLaneOffset,
+      t,
+      this.getPitConfig()
+    );
   }
 
   public requestPitStop() {
     const player = this.cars[0];
     if (!player) return;
+    const pitConfig = this.getPitConfig();
     const pName = player.name.replace(' (Você)', '');
     if (player.pitPhase === 'none') {
       player.pitPhase = 'requested';
@@ -1604,14 +1618,14 @@ export class PhysicsEngine {
       let insidePitCorridor = false;
       if (
         comp &&
-        player.currentSplineT >= PIT_CORRIDOR_T.entryOpenStart &&
-        player.currentSplineT <= PIT_CORRIDOR_T.dividerEnd
+        player.currentSplineT >= pitConfig.entryOpenStart &&
+        player.currentSplineT <= pitConfig.dividerEnd
       ) {
         const f = sampleTrackFrame(this.track, player.currentSplineT);
         const lat = this._tmpVecA.subVectors(comp.root.position, f.point).dot(f.right);
         insidePitCorridor = lat < this.getPitMetrics(player.currentSplineT).dividerLat;
       }
-      if (player.currentSplineT > PIT_CORRIDOR_T.dividerStart && !insidePitCorridor) {
+      if (player.currentSplineT > pitConfig.dividerStart && !insidePitCorridor) {
         this.onRaceEvent?.('pit', 'BOXES CONFIRMADO! Entrada liberada na próxima volta.', {
           pitStage: 'requested',
           playerName: pName,
@@ -2208,34 +2222,49 @@ export class PhysicsEngine {
     return isStopped && isEngineRunning;
   }
 
-  private assignPitStallT(carIdx: number): number {
+  private assignPitStallT(carIdx: number, minStallT: number = 0): number {
+    const pitConfig = this.getPitConfig();
     if (carIdx === 0) return this.track.pitBoxT;
-    const aiStalls = [
-      0.937, 0.9395, 0.942, 0.9445, 0.947, 0.9495, 0.952, 0.9575, 0.96, 0.9625, 0.965, 0.9675,
-    ];
+    const stallStart = pitConfig.dividerStart + 0.0028;
+    const stallEnd = pitConfig.dividerEnd - 0.0025;
+    const span = Math.max(0.008, stallEnd - stallStart);
+    const slotCount = 10;
+    const aiStalls: number[] = [];
+    for (let s = 0; s < slotCount; s++) {
+      const cand = stallStart + (span * s) / (slotCount - 1);
+      if (Math.abs(cand - this.track.pitBoxT) >= 0.002) {
+        aiStalls.push(cand);
+      }
+    }
+    if (aiStalls.length === 0) aiStalls.push(stallEnd);
+    const minSepT = Math.min(0.0022, span / (slotCount * 1.15));
     const startOffset = (carIdx - 1) % aiStalls.length;
-    for (let k = 0; k < aiStalls.length; k++) {
-      const candT = aiStalls[(startOffset + k) % aiStalls.length];
-      let occupied = false;
-      for (let j = 1; j < this.cars.length; j++) {
-        if (j === carIdx) continue;
-        const other = this.cars[j];
-        if (
-          other.pitPhase === 'entering' ||
-          other.pitPhase === 'jacking' ||
-          other.pitPhase === 'servicing' ||
-          other.pitPhase === 'exiting'
-        ) {
-          const otherStallT = this.carPitStates[j]?.stallT ?? this.track.pitBoxT;
-          if (Math.abs(otherStallT - candT) < 0.0022) {
-            occupied = true;
-            break;
+    for (let pass = 0; pass < 2; pass++) {
+      for (let k = 0; k < aiStalls.length; k++) {
+        const candT = aiStalls[(startOffset + k) % aiStalls.length];
+        if (pass === 0 && minStallT > 0 && candT < minStallT) continue;
+        let occupied = false;
+        for (let j = 1; j < this.cars.length; j++) {
+          if (j === carIdx) continue;
+          const other = this.cars[j];
+          if (
+            other.pitPhase === 'entering' ||
+            other.pitPhase === 'jacking' ||
+            other.pitPhase === 'servicing' ||
+            other.pitPhase === 'exiting'
+          ) {
+            const otherStallT = this.carPitStates[j]?.stallT ?? this.track.pitBoxT;
+            if (Math.abs(otherStallT - candT) < minSepT) {
+              occupied = true;
+              break;
+            }
           }
         }
+        if (!occupied) return Math.max(candT, minStallT > 0 ? Math.min(stallEnd, minStallT) : candT);
       }
-      if (!occupied) return candT;
     }
-    return aiStalls[startOffset];
+    const fallback = aiStalls[startOffset];
+    return minStallT > 0 ? THREE.MathUtils.clamp(Math.max(fallback, minStallT), stallStart, stallEnd) : fallback;
   }
 
   private getPitLaneBlockingCar(
@@ -2323,8 +2352,9 @@ export class PhysicsEngine {
 
   private evaluateAIPitStrategy(carIdx: number, car: CarState) {
     if (car.pitPhase !== 'none' || car.finished) return;
+    const pitConfig = this.getPitConfig();
     // Do not request pit inside the pit corridor itself or right after pit exit
-    if (car.currentSplineT >= PIT_CORRIDOR_T.dividerStart || car.currentSplineT < 0.08) return;
+    if (car.currentSplineT >= pitConfig.dividerStart - 0.008 || car.currentSplineT < 0.08) return;
 
     const lapsRemaining = this.raceLaps - car.currentLap;
     const finalHalfLap = car.currentLap >= this.raceLaps && car.currentSplineT > 0.62;
@@ -2401,7 +2431,8 @@ export class PhysicsEngine {
     const isPlayer = carIdx === 0;
     const halfW = this.track.roadWidth * 0.5;
     const pitLat = this.track.pitLaneOffset;
-    const pitFlatY = this.track.pitBoxFrame.point.y + 0.012;
+    const pitConfig = this.getPitConfig();
+    const manualEntryMaxT = Math.max(pitConfig.pitBoxT - 0.0025, pitConfig.dividerStart + 0.004);
 
     sampleTrackFrameInto(
       this.track,
@@ -2421,8 +2452,8 @@ export class PhysicsEngine {
       isPlayer &&
       car.pitPhase === 'none' &&
       car.speed > 1 &&
-      car.currentSplineT >= PIT_CORRIDOR_T.dividerStart + 0.001 &&
-      car.currentSplineT <= 0.95 &&
+      car.currentSplineT >= pitConfig.dividerStart + 0.001 &&
+      car.currentSplineT <= manualEntryMaxT &&
       currLat < currPitMetrics.dividerLat - 0.42 &&
       currLat > currPitMetrics.outerBarrierLat + 0.25
     ) {
@@ -2431,20 +2462,20 @@ export class PhysicsEngine {
 
     if (car.pitPhase === 'requested') {
       const canEnterInsidePit =
-        car.currentSplineT >= PIT_CORRIDOR_T.entryOpenStart &&
-        car.currentSplineT <= 0.95 &&
+        car.currentSplineT >= pitConfig.entryOpenStart &&
+        car.currentSplineT <= manualEntryMaxT &&
         currLat < currPitMetrics.dividerLat - 0.35 &&
         currLat > currPitMetrics.outerBarrierLat + 0.35;
       const entryCutoffT =
-        currLat <= -(halfW * 0.28)
-          ? PIT_CORRIDOR_T.dividerStart - 0.0045
-          : PIT_CORRIDOR_T.dividerStart - 0.015;
+        currLat <= -(halfW * 0.15)
+          ? pitConfig.dividerStart - 0.0035
+          : pitConfig.dividerStart - 0.008;
       const canEnterFromTrack =
-        car.currentSplineT >= PIT_CORRIDOR_T.entryOpenStart &&
+        car.currentSplineT >= pitConfig.entryOpenStart &&
         car.currentSplineT <= entryCutoffT;
 
       if (canEnterFromTrack || canEnterInsidePit) {
-        const stallT = this.assignPitStallT(carIdx);
+        const stallT = this.assignPitStallT(carIdx, car.currentSplineT + 0.003);
         ps.stallT = stallT;
         const stallFrame = sampleTrackFrame(this.track, stallT);
         const stallMetrics = this.getPitMetrics(stallT);
@@ -2455,12 +2486,12 @@ export class PhysicsEngine {
         ps.boxCenter
           .copy(stallFrame.point)
           .addScaledVector(stallFrame.right, boxLat);
-        ps.boxCenter.y = pitFlatY;
+        ps.boxCenter.y = samplePitSurfaceY(this.track, stallT, boxLat, 0.012);
 
-        const pitFwd = stallFrame.tangent.clone().setY(0);
-        if (pitFwd.lengthSq() < 0.0001) pitFwd.copy(stallFrame.tangent);
-        pitFwd.normalize();
-        const pitX = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), pitFwd).normalize();
+        const pitFwd = stallFrame.tangent.clone().normalize();
+        const pitX = new THREE.Vector3(-pitFwd.z, 0, pitFwd.x);
+        if (pitX.lengthSq() < 1e-6) pitX.set(1, 0, 0);
+        else pitX.normalize();
         const pitY = new THREE.Vector3().crossVectors(pitFwd, pitX).normalize();
         ps.boxQuat.setFromRotationMatrix(new THREE.Matrix4().makeBasis(pitX, pitY, pitFwd));
         ps.boxYaw = Math.atan2(pitFwd.x, pitFwd.z);
@@ -2469,10 +2500,10 @@ export class PhysicsEngine {
         // Build spline-accurate waypoints strictly inside the paved pit ribbon corridor without clipping barriers
         const pts: THREE.Vector3[] = [comp.root.position.clone()];
         const t0 = car.currentSplineT;
-        const throatT = PIT_CORRIDOR_T.dividerStart - 0.004;
-        const divAnchorT = PIT_CORRIDOR_T.dividerStart + 0.002;
+        const throatT = pitConfig.dividerStart - 0.004;
+        const divAnchorT = pitConfig.dividerStart + 0.002;
         const tStep = 0.0035;
-        const tStart = Math.max(t0 + 0.0025, PIT_CORRIDOR_T.entryOpenStart + 0.002);
+        const tStart = Math.max(t0 + 0.0025, pitConfig.entryOpenStart + 0.002);
         let addedThroat = canEnterInsidePit || t0 >= throatT;
         let addedDivAnchor = canEnterInsidePit || t0 >= divAnchorT;
 
@@ -2480,7 +2511,7 @@ export class PhysicsEngine {
           const fk = sampleTrackFrame(this.track, tk);
           const mk = this.getPitMetrics(tk);
           const safeInner =
-            tk >= PIT_CORRIDOR_T.dividerStart - 0.004
+            tk >= pitConfig.dividerStart - 0.004
               ? mk.dividerLat - 1.45
               : halfW - 1.3;
           const safeOuter = mk.outerBarrierLat + 1.55;
@@ -2499,8 +2530,7 @@ export class PhysicsEngine {
             lat = THREE.MathUtils.clamp(lat, safeOuter, safeInner);
           }
           const wp = fk.point.clone().addScaledVector(fk.right, lat);
-          const trackY = fk.point.y + fk.right.y * lat + 0.06;
-          wp.y = THREE.MathUtils.lerp(trackY, pitFlatY, mk.pitBlend);
+          wp.y = samplePitSurfaceY(this.track, tk, lat, 0.012);
           if (pts[pts.length - 1].distanceTo(wp) > 1.6) {
             pts.push(wp);
           }
@@ -2525,7 +2555,8 @@ export class PhysicsEngine {
         }
 
         const preBox = ps.boxCenter.clone().addScaledVector(pitFwd, -4.0);
-        preBox.y = pitFlatY;
+        const preBoxT = Math.max(pitConfig.entryOpenStart + 0.001, stallT - 4.0 / Math.max(200, this.track.trackLength));
+        preBox.y = samplePitSurfaceY(this.track, preBoxT, boxLat, 0.012);
         if (pts[pts.length - 1].distanceTo(preBox) > 2.2 && comp.root.position.distanceTo(ps.boxCenter) > 6.5) {
           pts.push(preBox);
         }
@@ -2570,7 +2601,7 @@ export class PhysicsEngine {
       }
 
       const remaining = Math.max(0, ps.entryTotalDist - ps.entryDist);
-      const inSpeedZone = car.currentSplineT >= PIT_CORRIDOR_T.dividerStart - 0.001;
+      const inSpeedZone = car.currentSplineT >= pitConfig.dividerStart - 0.001;
       let targetApproachSpeed = inSpeedZone
         ? Math.min(PhysicsEngine.PIT_SPEED_LIMIT, remaining < 10 ? THREE.MathUtils.lerp(4.5, PhysicsEngine.PIT_SPEED_LIMIT, remaining / 10) : PhysicsEngine.PIT_SPEED_LIMIT)
         : Math.min(24.5, remaining < 18 ? THREE.MathUtils.lerp(PhysicsEngine.PIT_SPEED_LIMIT, 23, (remaining - 6) / 12) : 23);
@@ -2791,11 +2822,11 @@ export class PhysicsEngine {
         comp.root.quaternion.copy(ps.boxQuat);
         car.suspensionPitch = 0;
 
-        // Build spline-accurate Pit Exit Curve clear of divider end (0.972) and outer pit barrier
+        // Build spline-accurate Pit Exit Curve clear of divider end and outer pit barrier
         const exitPts: THREE.Vector3[] = [ps.boxCenter.clone()];
         const exitMergeLat = -(halfW * 0.40);
-        const exitThroatT = PIT_CORRIDOR_T.dividerEnd + 0.003;
-        const exitEndT = 0.994;
+        const exitThroatT = pitConfig.dividerEnd + 0.003;
+        const exitEndT = Math.min(0.996, pitConfig.exitOpenEnd + 0.001);
         let addedExitThroat = ps.stallT >= exitThroatT;
 
         const pushExitWaypoint = (tk: number, forceCorridorCenter: boolean) => {
@@ -2803,18 +2834,17 @@ export class PhysicsEngine {
           const mk = this.getPitMetrics(tk);
           const safeOuter = mk.outerBarrierLat + 1.55;
           const safeInner =
-            tk <= PIT_CORRIDOR_T.dividerEnd + 0.0025 ? mk.dividerLat - 1.45 : halfW * 0.35;
+            tk <= pitConfig.dividerEnd + 0.0025 ? mk.dividerLat - 1.45 : halfW * 0.35;
           let lat = THREE.MathUtils.clamp(mk.centerLat, safeOuter, safeInner);
           if (!forceCorridorCenter && tk > exitThroatT) {
-            const mergeSpan = Math.max(0.01, exitEndT - exitThroatT);
+            const mergeSpan = Math.max(0.008, exitEndT - exitThroatT);
             const mu = THREE.MathUtils.clamp((tk - exitThroatT) / mergeSpan, 0, 1);
             const smoothU = mu * mu * (3 - 2 * mu);
             lat = THREE.MathUtils.lerp(mk.centerLat, exitMergeLat, smoothU);
             lat = THREE.MathUtils.clamp(lat, safeOuter, halfW * 0.35);
           }
           const wp = fk.point.clone().addScaledVector(fk.right, lat);
-          const trackY = fk.point.y + fk.right.y * lat + 0.14;
-          wp.y = THREE.MathUtils.lerp(trackY, pitFlatY, mk.pitBlend);
+          wp.y = samplePitSurfaceY(this.track, tk, lat, 0.014);
           if (exitPts[exitPts.length - 1].distanceTo(wp) > 1.8) {
             exitPts.push(wp);
           }
@@ -2832,7 +2862,7 @@ export class PhysicsEngine {
         }
         const exitFrame = sampleTrackFrame(this.track, exitEndT);
         const endPt = exitFrame.point.clone().addScaledVector(exitFrame.right, exitMergeLat);
-        endPt.y = exitFrame.point.y + exitFrame.right.y * exitMergeLat + 0.14;
+        endPt.y = exitFrame.point.y + exitFrame.right.y * exitMergeLat + 0.014;
         if (exitPts[exitPts.length - 1].distanceTo(endPt) > 1.0) {
           exitPts.push(endPt);
         }
@@ -2883,13 +2913,13 @@ export class PhysicsEngine {
       ps.exitElapsed += dt;
       car.pitTimer = Math.max(0, car.pitTimer - dt);
 
-      const exitEndT = 0.994;
+      const exitEndT = Math.min(0.996, pitConfig.exitOpenEnd + 0.001);
       const exitFrame = sampleTrackFrame(this.track, exitEndT);
       const exitLat = -(halfW * 0.38);
       const exitTargetPt = exitFrame.point.clone().addScaledVector(exitFrame.right, exitLat);
-      exitTargetPt.y = exitFrame.point.y + exitFrame.right.y * exitLat + 0.14;
+      exitTargetPt.y = exitFrame.point.y + exitFrame.right.y * exitLat + 0.014;
 
-      const pastLimiterLine = car.currentSplineT >= PIT_CORRIDOR_T.dividerEnd + 0.001;
+      const pastLimiterLine = car.currentSplineT >= pitConfig.dividerEnd + 0.001;
       let targetExitSpeed = pastLimiterLine ? 31.5 : PhysicsEngine.PIT_SPEED_LIMIT;
 
       // Respect pit lane traffic & check merge zone traffic on main straight
@@ -3081,10 +3111,11 @@ export class PhysicsEngine {
     const isStreetApron = themeId === 'monaco' || themeId === 'marina_bay';
     const isSandApron = themeId === 'yas_marina';
     const isGrassSurface = offRoad && !onCurb && !isStreetApron && !isSandApron;
+    const pitConfig = this.getPitConfig();
     const inPitSpeedZone =
       inPitAsphalt &&
-      car.currentSplineT >= PIT_CORRIDOR_T.dividerStart &&
-      car.currentSplineT <= PIT_CORRIDOR_T.dividerEnd;
+      car.currentSplineT >= pitConfig.dividerStart &&
+      car.currentSplineT <= pitConfig.dividerEnd;
     if (inPitSpeedZone) {
       maxAllowedSpeed = Math.min(maxAllowedSpeed, PhysicsEngine.PIT_SPEED_LIMIT);
       if (car.speed > PhysicsEngine.PIT_SPEED_LIMIT + 0.5) {
@@ -4145,16 +4176,18 @@ export class PhysicsEngine {
       const apexSide = cornerCrossY > 0.03 ? -1 : cornerCrossY < -0.03 ? 1 : 0;
 
       // Pit corridor safety margin
+      const pitConfig = this.getPitConfig();
       const pitMetrics = this.getPitMetrics(car.currentSplineT);
+      const preEntryWindowStart = Math.max(0.50, pitConfig.entryOpenStart - 0.045);
       const wantsPitThisLap =
         car.pitPhase === 'requested' &&
-        car.currentSplineT >= 0.84 &&
-        car.currentSplineT < PIT_CORRIDOR_T.dividerStart;
+        car.currentSplineT >= preEntryWindowStart &&
+        car.currentSplineT < pitConfig.dividerStart;
       const safeMinLane = wantsPitThisLap
         ? Math.max(pitMetrics.outerBarrierLat + 2.1, -halfW * 0.68)
         : pitMetrics.inPitZone ||
-          (car.currentSplineT >= PIT_CORRIDOR_T.entryOpenStart - 0.015 &&
-            car.currentSplineT <= PIT_CORRIDOR_T.exitOpenEnd + 0.005)
+          (car.currentSplineT >= pitConfig.entryOpenStart - 0.015 &&
+            car.currentSplineT <= pitConfig.exitOpenEnd + 0.005)
         ? Math.max(-halfW * 0.52, pitMetrics.dividerLat + 2.25)
         : -halfW * 0.68;
       const safeMaxLane = halfW * 0.68;
@@ -4172,7 +4205,7 @@ export class PhysicsEngine {
         }
       }
       const pitApproachTarget =
-        car.currentSplineT >= PIT_CORRIDOR_T.entryOpenStart
+        car.currentSplineT >= pitConfig.entryOpenStart
           ? pitMetrics.centerLat
           : Math.max(pitMetrics.outerBarrierLat + 2.2, -(halfW * 0.62));
       const baseLane = wantsPitThisLap
@@ -5214,15 +5247,16 @@ export class PhysicsEngine {
     let closePlayerBattle = false;
     let closeBattleOpponent: string | undefined;
 
+    const pitConfig = this.getPitConfig();
     const isFreeDriven = (car: CarState) =>
       car.pitPhase === 'none' ||
       car.pitPhase === 'requested' ||
-      (car.pitPhase === 'exiting' && car.currentSplineT >= PIT_CORRIDOR_T.dividerEnd + 0.002);
+      (car.pitPhase === 'exiting' && car.currentSplineT >= pitConfig.dividerEnd + 0.002);
     const isPitBoxParked = (car: CarState) =>
       car.pitPhase === 'jacking' || car.pitPhase === 'servicing';
     const isPitLaneActive = (car: CarState) =>
       car.pitPhase === 'entering' ||
-      (car.pitPhase === 'exiting' && car.currentSplineT < PIT_CORRIDOR_T.dividerEnd + 0.002);
+      (car.pitPhase === 'exiting' && car.currentSplineT < pitConfig.dividerEnd + 0.002);
 
     const applyWallReflection = (
       carIndex: number,
@@ -5369,7 +5403,9 @@ export class PhysicsEngine {
       if (pitMetrics.inEntryOpening || pitMetrics.inExitOpening) {
         minLat = Math.min(minLat, pitMetrics.outerBarrierLat + extLat);
       } else if (pitMetrics.inDividerZone) {
-        if (latOffset < pitMetrics.dividerLat) {
+        const divThreshold =
+          pitMetrics.dividerLat - (tA > pitConfig.dividerStart + 0.003 ? 0.18 : 0);
+        if (latOffset < divThreshold) {
           minLat = pitMetrics.outerBarrierLat + extLat;
           corridorMaxLat = Math.max(minLat, pitMetrics.dividerLat - 0.24 - extLat);
         } else {
@@ -5377,9 +5413,9 @@ export class PhysicsEngine {
         }
       }
 
-      // 1) Pit divider nose crash attenuators (OBB vs circle at t = 0.932 & t = 0.972)
-      if (tA >= PIT_CORRIDOR_T.entryOpenStart && tA <= PIT_CORRIDOR_T.exitOpenEnd) {
-        const noseTs = [PIT_CORRIDOR_T.dividerStart, PIT_CORRIDOR_T.dividerEnd];
+      // 1) Pit divider nose crash attenuators (OBB vs circle at dividerStart & dividerEnd)
+      if (tA >= pitConfig.entryOpenStart && tA <= pitConfig.exitOpenEnd) {
+        const noseTs = [pitConfig.dividerStart, pitConfig.dividerEnd];
         const noseRadius = 0.42;
         for (let nIdx = 0; nIdx < noseTs.length; nIdx++) {
           sampleTrackFrameInto(
@@ -6396,9 +6432,9 @@ export class PhysicsEngine {
       0.014 +
       onCurbHeight +
       (alignDyn ? alignDyn.bumpY : 0);
-    const pitFlatY = this.track.pitBoxFrame.point.y + 0.012;
+    const pitDeckSurfaceY = this._alignFramePt.y + 0.032;
     const pitWeight = inPitSurface ? pitMetrics.pitBlend : 0;
-    const rawSurfaceY = THREE.MathUtils.lerp(trackSurfaceY, pitFlatY, pitWeight);
+    const rawSurfaceY = THREE.MathUtils.lerp(trackSurfaceY, pitDeckSurfaceY, pitWeight);
     const surfaceY = Number.isFinite(rawSurfaceY) ? rawSurfaceY : this._alignFramePt.y + 0.014;
 
     if (!Number.isFinite(comp.root.position.y) || comp.root.position.y < surfaceY - 0.35) {

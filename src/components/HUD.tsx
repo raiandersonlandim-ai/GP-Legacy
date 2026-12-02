@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   CameraMode,
@@ -8,7 +8,12 @@ import {
   StoryChapter,
   TireCompound,
 } from '../types/game';
-import { TrackData } from '../game/trackBuilder';
+import {
+  TrackData,
+  getPitCorridorConfig,
+  samplePitRibbonMetrics,
+  sampleTrackFrame,
+} from '../game/trackBuilder';
 import { PHYSICS_TUNING } from '../game/physicsEngine';
 import { TYRE_COMPOUNDS } from '../game/tyreCompounds';
 import { getDriverShortCode } from '../game/carBuilder';
@@ -69,10 +74,14 @@ export const HUD: React.FC<HUDProps> = React.memo(({
   cameraMode,
 }) => {
   const minimapCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [minimapResizeTick, setMinimapResizeTick] = useState(0);
   const minimapCacheRef = useRef<{
     track: TrackData | null;
     width: number;
     height: number;
+    cssW: number;
+    cssH: number;
+    dpr: number;
     cx: number;
     cz: number;
     scale: number;
@@ -81,18 +90,58 @@ export const HUD: React.FC<HUDProps> = React.memo(({
 
   useEffect(() => {
     const canvas = minimapCanvasRef.current;
+    if (!canvas || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      setMinimapResizeTick((v) => v + 1);
+    });
+    ro.observe(canvas);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const canvas = minimapCanvasRef.current;
     if (!canvas || !track) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cssW = Math.max(48, Math.round(canvas.clientWidth || 136));
+    const cssH = Math.max(48, Math.round(canvas.clientHeight || 136));
+    const pixelW = Math.max(1, Math.round(cssW * dpr));
+    const pixelH = Math.max(1, Math.round(cssH * dpr));
+
+    if (canvas.width !== pixelW || canvas.height !== pixelH) {
+      canvas.width = pixelW;
+      canvas.height = pixelH;
+    }
 
     let cache = minimapCacheRef.current;
     if (
       !cache ||
       cache.track !== track ||
-      cache.width !== canvas.width ||
-      cache.height !== canvas.height
+      cache.width !== pixelW ||
+      cache.height !== pixelH ||
+      cache.dpr !== dpr
     ) {
       const pts = track.samplePoints;
+      const pitConfig = track.pitCorridor ?? getPitCorridorConfig(track.theme.id);
+      const halfW = track.roadWidth * 0.5;
+      const curbW = track.curbWidth ?? 1.7;
+      const pitPts: { x: number; z: number }[] = [];
+      const pitSteps = 28;
+      for (let s = 0; s <= pitSteps; s++) {
+        const t =
+          pitConfig.entryOpenStart +
+          ((pitConfig.exitOpenEnd - pitConfig.entryOpenStart) * s) / pitSteps;
+        const f = sampleTrackFrame(track, t);
+        const m = samplePitRibbonMetrics(halfW, curbW, track.pitLaneOffset, t, pitConfig);
+        const lat = s === 0 || s === pitSteps ? 0 : m.centerLat;
+        pitPts.push({
+          x: f.point.x + f.right.x * lat,
+          z: f.point.z + f.right.z * lat,
+        });
+      }
+
       let minX = Infinity,
         maxX = -Infinity,
         minZ = Infinity,
@@ -104,24 +153,35 @@ export const HUD: React.FC<HUDProps> = React.memo(({
         if (p.z < minZ) minZ = p.z;
         if (p.z > maxZ) maxZ = p.z;
       }
+      for (let i = 0; i < pitPts.length; i++) {
+        const p = pitPts[i];
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.z < minZ) minZ = p.z;
+        if (p.z > maxZ) maxZ = p.z;
+      }
 
-      const pad = 20;
-      const w = canvas.width - pad * 2;
-      const h = canvas.height - pad * 2;
+      const pad = Math.max(9, Math.round(cssW * 0.13));
+      const w = Math.max(16, cssW - pad * 2);
+      const h = Math.max(16, cssH - pad * 2);
       const scale = Math.min(w / (maxX - minX || 1), h / (maxZ - minZ || 1));
       const cx = (minX + maxX) * 0.5;
       const cz = (minZ + maxZ) * 0.5;
-      const mapX = (x: number) => canvas.width * 0.5 + (x - cx) * scale;
-      const mapY = (z: number) => canvas.height * 0.5 + (z - cz) * scale;
+      const mapX = (x: number) => cssW * 0.5 + (x - cx) * scale;
+      const mapY = (z: number) => cssH * 0.5 + (z - cz) * scale;
 
       const bgCanvas = document.createElement('canvas');
-      bgCanvas.width = canvas.width;
-      bgCanvas.height = canvas.height;
+      bgCanvas.width = pixelW;
+      bgCanvas.height = pixelH;
       const bgCtx = bgCanvas.getContext('2d');
       if (bgCtx) {
+        bgCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const compact = cssW < 80;
+
+        // Track dark halo for clean contrast
         bgCtx.beginPath();
-        bgCtx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
-        bgCtx.lineWidth = 8;
+        bgCtx.strokeStyle = 'rgba(2, 6, 23, 0.78)';
+        bgCtx.lineWidth = compact ? 5.5 : 9;
         bgCtx.lineCap = 'round';
         bgCtx.lineJoin = 'round';
         for (let idx = 0; idx < pts.length; idx++) {
@@ -133,9 +193,10 @@ export const HUD: React.FC<HUDProps> = React.memo(({
         bgCtx.closePath();
         bgCtx.stroke();
 
+        // Outer asphalt shoulder rim
         bgCtx.beginPath();
-        bgCtx.strokeStyle = '#f59e0b';
-        bgCtx.lineWidth = 3;
+        bgCtx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+        bgCtx.lineWidth = compact ? 4 : 6.5;
         for (let idx = 0; idx < pts.length; idx++) {
           const mx = mapX(pts[idx].x);
           const my = mapY(pts[idx].z);
@@ -145,25 +206,105 @@ export const HUD: React.FC<HUDProps> = React.memo(({
         bgCtx.closePath();
         bgCtx.stroke();
 
+        // Pit lane corridor polyline connecting entry -> pit lane -> exit
+        if (pitPts.length > 1) {
+          bgCtx.beginPath();
+          bgCtx.strokeStyle = 'rgba(14, 165, 233, 0.30)';
+          bgCtx.lineWidth = compact ? 3.2 : 4.8;
+          for (let idx = 0; idx < pitPts.length; idx++) {
+            const mx = mapX(pitPts[idx].x);
+            const my = mapY(pitPts[idx].z);
+            if (idx === 0) bgCtx.moveTo(mx, my);
+            else bgCtx.lineTo(mx, my);
+          }
+          bgCtx.stroke();
+
+          bgCtx.beginPath();
+          bgCtx.strokeStyle = '#38bdf8';
+          bgCtx.lineWidth = compact ? 1.6 : 2.3;
+          for (let idx = 0; idx < pitPts.length; idx++) {
+            const mx = mapX(pitPts[idx].x);
+            const my = mapY(pitPts[idx].z);
+            if (idx === 0) bgCtx.moveTo(mx, my);
+            else bgCtx.lineTo(mx, my);
+          }
+          bgCtx.stroke();
+        }
+
+        // Main racing ribbon
+        bgCtx.beginPath();
+        bgCtx.strokeStyle = '#f59e0b';
+        bgCtx.lineWidth = compact ? 1.8 : 2.6;
+        for (let idx = 0; idx < pts.length; idx++) {
+          const mx = mapX(pts[idx].x);
+          const my = mapY(pts[idx].z);
+          if (idx === 0) bgCtx.moveTo(mx, my);
+          else bgCtx.lineTo(mx, my);
+        }
+        bgCtx.closePath();
+        bgCtx.stroke();
+
+        // Pit box marker
         if (track.pitBoxFrame) {
           const pitX = track.pitBoxFrame.point.x + track.pitBoxFrame.right.x * track.pitLaneOffset;
           const pitZ = track.pitBoxFrame.point.z + track.pitBoxFrame.right.z * track.pitLaneOffset;
+          const bx = mapX(pitX);
+          const by = mapY(pitZ);
+          const boxSz = compact ? 3.6 : 5.2;
           bgCtx.fillStyle = '#38bdf8';
-          bgCtx.fillRect(mapX(pitX) - 3, mapY(pitZ) - 3, 6, 6);
+          bgCtx.fillRect(bx - boxSz * 0.5, by - boxSz * 0.5, boxSz, boxSz);
+          bgCtx.strokeStyle = '#ffffff';
+          bgCtx.lineWidth = 1;
+          bgCtx.strokeRect(bx - boxSz * 0.5, by - boxSz * 0.5, boxSz, boxSz);
         }
 
+        // Directional perpendicular Start/Finish line & forward chevron
         if (pts.length > 0) {
-          const startX = mapX(pts[0].x);
-          const startY = mapY(pts[0].z);
-          bgCtx.fillStyle = '#ffffff';
-          bgCtx.fillRect(startX - 4, startY - 4, 8, 8);
+          const sx = mapX(pts[0].x);
+          const sy = mapY(pts[0].z);
+          const tan = track.sampleTangents[0];
+          const tLen = tan ? Math.hypot(tan.x, tan.z) : 0;
+          const fx = tLen > 1e-4 ? tan.x / tLen : 0;
+          const fy = tLen > 1e-4 ? tan.z / tLen : -1;
+          const nx = -fy;
+          const ny = fx;
+          const tickHalf = compact ? 3.8 : 5.5;
+
+          bgCtx.strokeStyle = '#ffffff';
+          bgCtx.lineWidth = compact ? 2 : 2.6;
+          bgCtx.beginPath();
+          bgCtx.moveTo(sx - nx * tickHalf, sy - ny * tickHalf);
+          bgCtx.lineTo(sx + nx * tickHalf, sy + ny * tickHalf);
+          bgCtx.stroke();
+
+          bgCtx.strokeStyle = '#ef4444';
+          bgCtx.lineWidth = compact ? 1.2 : 1.5;
+          bgCtx.beginPath();
+          bgCtx.moveTo(sx - nx * (tickHalf * 0.45), sy - ny * (tickHalf * 0.45));
+          bgCtx.lineTo(sx + nx * (tickHalf * 0.45), sy + ny * (tickHalf * 0.45));
+          bgCtx.stroke();
+
+          if (!compact) {
+            const tipX = sx + fx * 6.5;
+            const tipY = sy + fy * 6.5;
+            bgCtx.fillStyle = '#ffffff';
+            bgCtx.beginPath();
+            bgCtx.moveTo(tipX, tipY);
+            bgCtx.lineTo(tipX - fx * 4.2 + nx * 2.6, tipY - fy * 4.2 + ny * 2.6);
+            bgCtx.lineTo(tipX - fx * 4.2 - nx * 2.6, tipY - fy * 4.2 - ny * 2.6);
+            bgCtx.closePath();
+            bgCtx.fill();
+          }
         }
       }
 
       cache = {
         track,
-        width: canvas.width,
-        height: canvas.height,
+        width: pixelW,
+        height: pixelH,
+        cssW,
+        cssH,
+        dpr,
         cx,
         cz,
         scale,
@@ -172,12 +313,15 @@ export const HUD: React.FC<HUDProps> = React.memo(({
       minimapCacheRef.current = cache;
     }
 
-    const { cx, cz, scale, bgCanvas } = cache;
-    const mapX = (x: number) => canvas.width * 0.5 + (x - cx) * scale;
-    const mapY = (z: number) => canvas.height * 0.5 + (z - cz) * scale;
+    const { cx, cz, scale, bgCanvas, cssW: cW, cssH: cH, dpr: cDpr } = cache;
+    const mapX = (x: number) => cW * 0.5 + (x - cx) * scale;
+    const mapY = (z: number) => cH * 0.5 + (z - cz) * scale;
+    const compact = cW < 80;
 
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(bgCanvas, 0, 0);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, pixelW, pixelH);
+    ctx.setTransform(cDpr, 0, 0, cDpr, 0, 0);
+    ctx.drawImage(bgCanvas, 0, 0, cW, cH);
 
     for (let i = 0; i < allCars.length; i++) {
       const c = allCars[i];
@@ -186,22 +330,32 @@ export const HUD: React.FC<HUDProps> = React.memo(({
       const my = mapY(c.position.z);
       ctx.fillStyle = c.color || '#ef4444';
       ctx.beginPath();
-      ctx.arc(mx, my, 3.8, 0, Math.PI * 2);
+      ctx.arc(mx, my, compact ? 2.4 : 3.2, 0, Math.PI * 2);
       ctx.fill();
+      ctx.strokeStyle = 'rgba(2, 6, 23, 0.85)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
     }
 
     if (playerCar) {
       const px = mapX(playerCar.position.x);
       const py = mapY(playerCar.position.z);
+      if (playerCar.pitPhase === 'requested' || playerCar.pitPhase === 'entering') {
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = compact ? 1.2 : 1.8;
+        ctx.beginPath();
+        ctx.arc(px, py, compact ? 5 : 7.5, 0, Math.PI * 2);
+        ctx.stroke();
+      }
       ctx.fillStyle = '#facc15';
       ctx.beginPath();
-      ctx.arc(px, py, 5.5, 0, Math.PI * 2);
+      ctx.arc(px, py, compact ? 3.4 : 4.8, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = '#16a34a';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = compact ? 1.4 : 1.8;
       ctx.stroke();
     }
-  }, [track, allCars, playerCar]);
+  }, [track, allCars, playerCar, minimapResizeTick]);
 
   if (!playerCar) return null;
 

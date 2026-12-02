@@ -216,7 +216,10 @@ import {
   MonopostoPitStopDirector3D,
   PodiumCeremony3D,
   PodiumCameraMode,
+  SeasonEndCinematic3D,
+  SeasonEndCinematicProgress,
 } from './game/raceCeremony';
+import { SeasonEndCinematicOverlay } from './components/SeasonEndCinematicOverlay';
 import { SettingsModal } from './components/SettingsModal';
 import { HowToPlayModal } from './components/HowToPlayModal';
 import { RaceLoadingTips, TrackLoadBannerInfo } from './components/RaceLoadingTips';
@@ -950,6 +953,12 @@ export default function App() {
   const pitTestStageRef = useRef<PitGarageTestStage3D | null>(null);
   const pitStopDirectorRef = useRef<MonopostoPitStopDirector3D>(new MonopostoPitStopDirector3D());
   const podiumCeremonyRef = useRef<PodiumCeremony3D | null>(null);
+  const seasonCinematicRef = useRef<SeasonEndCinematic3D | null>(null);
+  const seasonCinematicDoneRef = useRef<boolean>(false);
+  const seasonCinematicHudLastPushMsRef = useRef<number>(0);
+  const seasonCinematicLastKeyRef = useRef<string>('');
+  const [seasonCinematicProgress, setSeasonCinematicProgress] =
+    useState<SeasonEndCinematicProgress | null>(null);
   const pausedReturnStateRef = useRef<'racing' | 'pit_test'>('racing');
   const lastRaceLoadParamsRef = useRef<{
     trackId: string;
@@ -3090,6 +3099,11 @@ export default function App() {
       podiumCeremonyRef.current.dispose(null);
       podiumCeremonyRef.current = null;
     }
+    if (seasonCinematicRef.current) {
+      seasonCinematicRef.current.dispose(null);
+      seasonCinematicRef.current = null;
+    }
+    setSeasonCinematicProgress(null);
     if (removeTrack && trackDataRef.current) {
       scene.remove(trackDataRef.current.roadMesh);
       scene.remove(trackDataRef.current.curbsMesh);
@@ -4624,17 +4638,21 @@ export default function App() {
     clearWorldScenes,
   ]);
 
-  // Trigger original motorsport menu/garage soundtrack on first interaction and keep menu/garage music flowing
+  // Trigger original motorsport menu/garage soundtrack and unlock narrator WebAudio on first interaction
   useEffect(() => {
     const unlockAudio = () => {
       soundManager.userGesture();
       raceNarrator.unlockAudio();
     };
-    window.addEventListener('pointerdown', unlockAudio, { passive: true });
-    window.addEventListener('keydown', unlockAudio, { passive: true });
+    window.addEventListener('pointerdown', unlockAudio, { capture: true, passive: true });
+    window.addEventListener('touchend', unlockAudio, { capture: true, passive: true });
+    window.addEventListener('click', unlockAudio, { capture: true, passive: true });
+    window.addEventListener('keydown', unlockAudio, { capture: true, passive: true });
     return () => {
-      window.removeEventListener('pointerdown', unlockAudio);
-      window.removeEventListener('keydown', unlockAudio);
+      window.removeEventListener('pointerdown', unlockAudio, { capture: true });
+      window.removeEventListener('touchend', unlockAudio, { capture: true });
+      window.removeEventListener('click', unlockAudio, { capture: true });
+      window.removeEventListener('keydown', unlockAudio, { capture: true });
     };
   }, []);
 
@@ -4929,6 +4947,128 @@ export default function App() {
     }
     setGameState('podium');
   }, []);
+
+  const seasonCinematicMeta = useMemo(() => {
+    if (!finalChampionshipSummary) return null;
+    const standings = finalChampionshipSummary.standings;
+    const idx = standings.findIndex(
+      (entry) =>
+        entry.characterId === finalChampionshipSummary.playerCharId ||
+        entry.name.includes('(Você)')
+    );
+    const rank = idx >= 0 ? idx + 1 : standings.length;
+    const entry = idx >= 0 ? standings[idx] : null;
+    const seasonNum =
+      finalChampionshipSummary.careerExtras?.seasonNumber ??
+      myCareerSave?.seasonNumber ??
+      1;
+    const seasonYear = 2026 + Math.max(0, seasonNum - 1);
+    return {
+      playerRank: rank,
+      playerPoints: entry?.points ?? 0,
+      playerWins: entry ? entry.positions.filter((p) => p === 1).length : 0,
+      playerPodiums: entry ? entry.positions.filter((p) => p <= 3).length : 0,
+      seasonNumber: seasonNum,
+      seasonYear,
+      driverName: finalChampionshipSummary.playerName,
+      teamName: finalChampionshipSummary.playerTeamName,
+      tierLabel:
+        finalChampionshipSummary.careerExtras?.tierName || 'Minha Carreira',
+      sponsorName: myCareerSave?.activeSponsor?.name,
+    };
+  }, [finalChampionshipSummary, myCareerSave]);
+
+  const finishSeasonEndCinematic = useCallback(() => {
+    if (seasonCinematicDoneRef.current) return;
+    seasonCinematicDoneRef.current = true;
+    if (seasonCinematicRef.current) {
+      seasonCinematicRef.current.dispose(physicsEngineRef.current);
+      seasonCinematicRef.current = null;
+    }
+    setSeasonCinematicProgress(null);
+    soundManager.userGesture();
+    soundManager.stopEngineSound();
+    soundManager.startMusic('menu_garage');
+    raceNarrator.stopAll();
+    setActiveCareerPodiumSummary(null);
+    setGameState('championship_final');
+  }, []);
+
+  const enterSeasonEndCinematic = useCallback(() => {
+    seasonCinematicDoneRef.current = false;
+    raceNarrator.stopAll();
+    soundManager.stopEngineSound();
+    soundManager.stopMusic();
+
+    const scene = sceneRef.current;
+    const physics = physicsEngineRef.current;
+    const track = trackDataRef.current;
+    if (!scene || !physics || !track || !seasonCinematicMeta) {
+      finishSeasonEndCinematic();
+      return;
+    }
+
+    if (podiumCeremonyRef.current) {
+      podiumCeremonyRef.current.dispose(physics);
+      podiumCeremonyRef.current = null;
+    }
+    if (seasonCinematicRef.current) {
+      seasonCinematicRef.current.dispose(physics);
+      seasonCinematicRef.current = null;
+    }
+
+    try {
+      const qualityKey =
+        activeProfileRef.current?.qualityKey ||
+        normalizeGraphicsQuality(settingsRef.current.graphicsQuality);
+      const cine = new SeasonEndCinematic3D(scene, physics, track, {
+        playerChampRank: seasonCinematicMeta.playerRank,
+        seasonYear: seasonCinematicMeta.seasonYear,
+        seasonNumber: seasonCinematicMeta.seasonNumber,
+        tierLabel: seasonCinematicMeta.tierLabel,
+        driverName: seasonCinematicMeta.driverName,
+        teamName: seasonCinematicMeta.teamName,
+        sponsorName: seasonCinematicMeta.sponsorName,
+        qualityKey,
+        isMobile: isMobileDevice,
+      });
+
+      if (activeProfileRef.current) {
+        applyOutdoorLightingAndEnv(
+          track,
+          seasonCinematicMeta.playerRank <= 3 ? 'sunset' : 'night',
+          activeProfileRef.current
+        );
+      }
+
+      seasonCinematicRef.current = cine;
+      seasonCinematicHudLastPushMsRef.current = 0;
+      seasonCinematicLastKeyRef.current = '';
+      setSeasonCinematicProgress({
+        variant: cine.variant,
+        act:
+          cine.variant === 'champion'
+            ? 'aerial'
+            : cine.variant === 'podium_runnerup'
+            ? 'runnerup_podium'
+            : 'garage_reflection',
+        elapsed: 0,
+        duration: cine.duration,
+        fadeAlpha: 1,
+        showTitleCard: false,
+        finished: false,
+      });
+      setActiveCareerPodiumSummary(null);
+      setGameState('season_cinematic');
+    } catch {
+      finishSeasonEndCinematic();
+    }
+  }, [
+    applyOutdoorLightingAndEnv,
+    finishSeasonEndCinematic,
+    isMobileDevice,
+    seasonCinematicMeta,
+  ]);
 
   const startRaceCountdown = useCallback((trackIdForMusic: string) => {
     if (preRaceStageRef.current) {
@@ -7868,6 +8008,43 @@ export default function App() {
             _camLookAt.y += 1.05;
             camera.lookAt(_camLookAt);
           }
+        } else if (gameState === 'season_cinematic' && physicsEngineRef.current) {
+          const physics = physicsEngineRef.current;
+          const cine = seasonCinematicRef.current;
+          if (!cine) {
+            finishSeasonEndCinematic();
+          } else {
+            physics.updateCarLODs(camera.position, activeProfileRef.current?.lodDistanceScale ?? 1);
+            const prog = cine.update(delta, timeSec, camera, physics);
+            if (trackDataRef.current) {
+              trackDataRef.current.skyDome.update(timeSec, camera.position);
+              trackDataRef.current.updateTrackAtmosphere(timeSec, 1.0, camera);
+              if (activeProfileRef.current) {
+                updateSunShadowTransform(
+                  cine.group.position,
+                  trackDataRef.current,
+                  activeProfileRef.current
+                );
+              }
+            }
+            const fadeBucket = Math.round(prog.fadeAlpha * 25);
+            const phaseKey = `${prog.variant}|${prog.act}|${prog.showTitleCard ? 1 : 0}|${prog.finished ? 1 : 0}|${fadeBucket}`;
+            if (
+              phaseKey !== seasonCinematicLastKeyRef.current &&
+              (fadeBucket === 0 ||
+                fadeBucket === 25 ||
+                now - seasonCinematicHudLastPushMsRef.current >= 40 ||
+                `${prog.variant}|${prog.act}|${prog.showTitleCard ? 1 : 0}` !==
+                  seasonCinematicLastKeyRef.current.split('|').slice(0, 3).join('|'))
+            ) {
+              seasonCinematicLastKeyRef.current = phaseKey;
+              seasonCinematicHudLastPushMsRef.current = now;
+              setSeasonCinematicProgress(prog);
+            }
+            if (prog.finished) {
+              finishSeasonEndCinematic();
+            }
+          }
         } else if (gameState === 'replay' && physicsEngineRef.current && trackDataRef.current) {
           const physics = physicsEngineRef.current;
           if (physics.carMeshComponents[0]?.headGroup) {
@@ -8499,6 +8676,7 @@ export default function App() {
     pushRenderMetrics,
     syncRendererResolution,
     updateSunShadowTransform,
+    finishSeasonEndCinematic,
   ]);
 
   const ensureModernSelectedChar = useCallback(
@@ -8875,11 +9053,7 @@ export default function App() {
       } else if (activeCareerSession === 'qualifying') {
         launchCareerSession('race', myCareerSave);
       } else if (myCareerSave.seasonSummaryPending && finalChampionshipSummary) {
-        soundManager.stopEngineSound();
-        soundManager.startMusic('menu_garage');
-        raceNarrator.stopAll();
-        setActiveCareerPodiumSummary(null);
-        setGameState('championship_final');
+        enterSeasonEndCinematic();
       } else {
         soundManager.stopEngineSound();
         soundManager.stopMusic();
@@ -10385,6 +10559,26 @@ export default function App() {
           onMenu={handleBackToMenu}
         />
       )}
+
+      {gameState === 'season_cinematic' &&
+        finalChampionshipSummary &&
+        seasonCinematicMeta && (
+          <SeasonEndCinematicOverlay
+            progress={seasonCinematicProgress}
+            driverName={seasonCinematicMeta.driverName}
+            teamName={seasonCinematicMeta.teamName}
+            tierLabel={seasonCinematicMeta.tierLabel}
+            playerRank={seasonCinematicMeta.playerRank}
+            playerPoints={seasonCinematicMeta.playerPoints}
+            playerWins={seasonCinematicMeta.playerWins}
+            playerPodiums={seasonCinematicMeta.playerPodiums}
+            seasonYear={seasonCinematicMeta.seasonYear}
+            isMobile={isMobileDevice}
+            isMuted={settings.muted}
+            onToggleMute={() => updateSettings({ muted: !settings.muted })}
+            onSkip={finishSeasonEndCinematic}
+          />
+        )}
 
       {gameState === 'championship_final' && finalChampionshipSummary && (
         <ChampionshipFinalScreen

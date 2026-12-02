@@ -491,6 +491,7 @@ function resolveMode(input: RainDropsFrameInput): RainDropsViewMode {
     gs === 'trophies' ||
     gs === 'how_to_play' ||
     gs === 'settings' ||
+    gs === 'season_cinematic' ||
     gs === 'championship_final' ||
     gs === 'paddock_hub'
   ) {

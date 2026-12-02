@@ -400,12 +400,14 @@ async function startServer() {
 
       const ai = getAiClient();
       if (!ai) {
-        return res.status(200).json({ audioBase64: null, unavailable: true });
+        return res.status(200).json({ audioBase64: null, unavailable: true, missingKey: true });
       }
 
       let clientClosed = false;
-      req.on('close', () => {
-        clientClosed = true;
+      res.on('close', () => {
+        if (!res.writableEnded) {
+          clientClosed = true;
+        }
       });
 
       let headersSent = false;
@@ -550,7 +552,7 @@ async function startServer() {
 
       const ai = getAiClient();
       if (!ai) {
-        return res.status(200).json({ audioBase64: null, unavailable: true });
+        return res.status(200).json({ audioBase64: null, unavailable: true, missingKey: true });
       }
 
       let synthPromise = inflightTts.get(cacheKey);

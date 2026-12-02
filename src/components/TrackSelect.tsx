@@ -4,7 +4,9 @@ import {
   TRACK_THEMES,
   WEATHER_DISPLAY_META,
   getEffectiveTrackGrip,
+  getPitCorridorConfig,
   getTrackControlPoints,
+  samplePitRibbonMetrics,
 } from '../game/trackBuilder';
 import {
   AIDifficulty,
@@ -46,9 +48,41 @@ const TrackMiniature: React.FC<TrackMiniatureProps> = ({ trackId, strokeColor, b
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cssW = Math.max(120, Math.round(canvas.clientWidth || 240));
+    const cssH = Math.max(48, Math.round(canvas.clientHeight || 116));
+    const pixelW = Math.round(cssW * dpr);
+    const pixelH = Math.round(cssH * dpr);
+    if (canvas.width !== pixelW || canvas.height !== pixelH) {
+      canvas.width = pixelW;
+      canvas.height = pixelH;
+    }
+
     const pts = getTrackControlPoints(trackId);
     const curve = new THREE.CatmullRomCurve3(pts, true, 'centripetal');
-    const samples = curve.getPoints(120);
+    const samples = curve.getPoints(180);
+
+    const theme = TRACK_THEMES[trackId];
+    const halfW = (theme?.roadWidth ?? 14.5) * 0.5;
+    const curbW = 1.7;
+    const pitLaneOffset = -(halfW + 4.8);
+    const pitConfig = getPitCorridorConfig(trackId);
+
+    const pitPts: { x: number; z: number }[] = [];
+    const pitSteps = 22;
+    for (let s = 0; s <= pitSteps; s++) {
+      const t =
+        pitConfig.entryOpenStart +
+        ((pitConfig.exitOpenEnd - pitConfig.entryOpenStart) * s) / pitSteps;
+      const p = curve.getPointAt(t);
+      const tan = curve.getTangentAt(t);
+      const rLen = Math.hypot(-tan.z, tan.x) || 1;
+      const rx = -tan.z / rLen;
+      const rz = tan.x / rLen;
+      const m = samplePitRibbonMetrics(halfW, curbW, pitLaneOffset, t, pitConfig);
+      const lat = s === 0 || s === pitSteps ? 0 : m.centerLat;
+      pitPts.push({ x: p.x + rx * lat, z: p.z + rz * lat });
+    }
 
     let minX = Infinity,
       maxX = -Infinity,
@@ -60,55 +94,93 @@ const TrackMiniature: React.FC<TrackMiniatureProps> = ({ trackId, strokeColor, b
       if (p.z < minZ) minZ = p.z;
       if (p.z > maxZ) maxZ = p.z;
     });
+    pitPts.forEach((p) => {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.z < minZ) minZ = p.z;
+      if (p.z > maxZ) maxZ = p.z;
+    });
 
-    const pad = 16;
-    const w = canvas.width - pad * 2;
-    const h = canvas.height - pad * 2;
+    const pad = Math.min(16, Math.round(cssH * 0.16));
+    const w = Math.max(24, cssW - pad * 2);
+    const h = Math.max(20, cssH - pad * 2);
     const scale = Math.min(w / (maxX - minX || 1), h / (maxZ - minZ || 1));
     const cx = (minX + maxX) * 0.5;
     const cz = (minZ + maxZ) * 0.5;
+    const mapX = (x: number) => cssW * 0.5 + (x - cx) * scale;
+    const mapY = (z: number) => cssH * 0.5 + (z - cz) * scale;
 
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, pixelW, pixelH);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     ctx.fillStyle = bgColor;
     ctx.globalAlpha = 0.14;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillRect(0, 0, cssW, cssH);
     ctx.globalAlpha = 1;
 
+    // Outer road shadow casing
     ctx.beginPath();
-    ctx.strokeStyle = 'rgba(255,255,255,0.18)';
-    ctx.lineWidth = 7;
+    ctx.strokeStyle = 'rgba(255,255,255,0.20)';
+    ctx.lineWidth = cssH < 70 ? 5 : 6.8;
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
     samples.forEach((p, i) => {
-      const x = canvas.width * 0.5 + (p.x - cx) * scale;
-      const y = canvas.height * 0.5 + (p.z - cz) * scale;
+      const x = mapX(p.x);
+      const y = mapY(p.z);
       if (i === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     });
     ctx.closePath();
     ctx.stroke();
 
+    // Pit lane corridor in cyan
+    if (pitPts.length > 1) {
+      ctx.beginPath();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = cssH < 70 ? 1.8 : 2.3;
+      pitPts.forEach((p, i) => {
+        const x = mapX(p.x);
+        const y = mapY(p.z);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+    }
+
+    // Track primary stroke
     ctx.beginPath();
     ctx.strokeStyle = strokeColor;
-    ctx.lineWidth = 3;
+    ctx.lineWidth = cssH < 70 ? 2.2 : 2.8;
     samples.forEach((p, i) => {
-      const x = canvas.width * 0.5 + (p.x - cx) * scale;
-      const y = canvas.height * 0.5 + (p.z - cz) * scale;
+      const x = mapX(p.x);
+      const y = mapY(p.z);
       if (i === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     });
     ctx.closePath();
     ctx.stroke();
 
-    const startX = canvas.width * 0.5 + (samples[0].x - cx) * scale;
-    const startY = canvas.height * 0.5 + (samples[0].z - cz) * scale;
+    // Perpendicular Start/Finish tick & start dot
+    const startX = mapX(samples[0].x);
+    const startY = mapY(samples[0].z);
+    const tan0 = curve.getTangentAt(0);
+    const tLen = Math.hypot(tan0.x, tan0.z) || 1;
+    const nx = -tan0.z / tLen;
+    const ny = tan0.x / tLen;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(startX - nx * 5, startY - ny * 5);
+    ctx.lineTo(startX + nx * 5, startY + ny * 5);
+    ctx.stroke();
+
     ctx.fillStyle = '#ef1e28';
     ctx.beginPath();
-    ctx.arc(startX, startY, 4.5, 0, Math.PI * 2);
+    ctx.arc(startX, startY, cssH < 70 ? 3 : 3.8, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.4;
     ctx.stroke();
   }, [trackId, strokeColor, bgColor]);
 
